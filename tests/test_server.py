@@ -10,7 +10,7 @@ SETTINGS = {"name": "Örjan", "model": "m1", "system_prompt": 'Rad 1\n"åäö" \
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "AGENTS_DIR", tmp_path)
-    server.running.clear()
+    server.chat.entries.clear()
     return TestClient(server.app, base_url="http://localhost")
 
 
@@ -27,18 +27,33 @@ def test_same_name_does_not_overwrite(client):
     assert first != second
 
 
-def test_update_keeps_conversation_and_hidden_fields(client, tmp_path):
+def test_update_keeps_hidden_fields(client, tmp_path):
     save_config(AgentConfig("a", "m1", "gammal", ["read_file"], max_steps=3), tmp_path / "a.toml")
-    agent = server.get_agent("a")
-    agent.messages.append({"role": "user", "content": "hej"})
-
     assert client.put("/api/agents/a", json=SETTINGS).status_code == 200
+    config = load_config(tmp_path / "a.toml")
+    assert (config.tools, config.max_steps) == (["read_file"], 3)
+    assert config.system_prompt == SETTINGS["system_prompt"]
 
-    assert load_config(tmp_path / "a.toml").tools == ["read_file"]
-    assert load_config(tmp_path / "a.toml").max_steps == 3
-    assert agent.messages[0]["content"] == SETTINGS["system_prompt"]
-    assert len(agent.messages) == 2
-    assert agent.model.temperature == 0.2
+
+def test_reply_uses_saved_settings(client, monkeypatch):
+    seen = []
+
+    def fake_chat(model, messages):
+        seen.append((model.name, model.temperature, model.thinking))
+        return "hej"
+
+    monkeypatch.setattr("mooha.models.ChatModel.chat", fake_chat)
+    agent_id = client.post("/api/agents", json=SETTINGS).json()["id"]
+    client.post("/api/chat", json={"text": "fråga"})
+    client.post(f"/api/chat/replies/{agent_id}")
+    client.put(f"/api/agents/{agent_id}", json=SETTINGS | {"temperature": 1.5, "thinking": True})
+    client.post("/api/chat", json={"text": "fråga"})
+    client.post(f"/api/chat/replies/{agent_id}")
+
+    assert seen == [("m1", 0.2, False), ("m1", 1.5, True)]
+    assert len(client.get("/api/chat").json()) == 4
+    client.delete("/api/chat")
+    assert client.get("/api/chat").json() == []
 
 
 def test_delete_agent(client):

@@ -3,15 +3,17 @@ from pathlib import Path
 import pytest
 
 from mooha.agent import Agent, AgentConfig, load_config
+from mooha.chat import Chat
 
 
 class FakeModel:
-    def __init__(self):
+    def __init__(self, name="svar"):
+        self.name = name
         self.calls = []
 
     def chat(self, messages):
-        self.calls.append(list(messages))
-        return f"svar {len(self.calls)}"
+        self.calls.append(messages)
+        return f"{self.name} {len(self.calls)}"
 
 
 class BrokenModel:
@@ -19,26 +21,48 @@ class BrokenModel:
         raise RuntimeError("trasig")
 
 
-CONFIG = AgentConfig(name="test", model="fake", system_prompt="Hej", tools=[])
+def make(name, model):
+    return Agent(AgentConfig(name=name, model="fake", system_prompt="Hej", tools=[]), model)
 
 
-def test_agent_remembers_conversation():
-    model = FakeModel()
-    agent = Agent(CONFIG, model)
+def test_single_agent_remembers_conversation():
+    chat, model = Chat(), FakeModel()
+    agent = make("A", model)
 
-    assert agent.run("fråga 1") == "svar 1"
-    assert agent.run("fråga 2") == "svar 2"
+    chat.add_user("fråga 1")
+    assert chat.ask("a", agent).text == "svar 1"
+    chat.add_user("fråga 2")
+    chat.ask("a", agent)
 
-    roles = [m["role"] for m in agent.messages]
-    assert roles == ["system", "user", "assistant", "user", "assistant"]
-    assert len(model.calls[1]) == 4  # modellen såg hela samtalet
+    assert model.calls[1] == [
+        {"role": "system", "content": "Hej"},
+        {"role": "user", "content": "fråga 1"},
+        {"role": "assistant", "content": "svar 1"},
+        {"role": "user", "content": "fråga 2"},
+    ]
 
 
-def test_failed_call_leaves_conversation_unchanged():
-    agent = Agent(CONFIG, BrokenModel())
+def test_agents_see_each_other():
+    chat, first, second = Chat(), FakeModel("ett"), FakeModel("två")
+    for question in ("fråga 1", "fråga 2"):
+        chat.add_user(question)
+        chat.ask("a", make("Kodare", first))
+        chat.ask("b", make("Kritiker", second))
+
+    # Kritikern såg kodarens svar redan i första rundan.
+    assert second.calls[0][1]["content"] == "[Användaren]: fråga 1\n\n[Kodare]: ett 1"
+    # Kodaren såg kritiken i andra rundan, och sitt eget svar som assistant.
+    assert [m["role"] for m in first.calls[1]] == ["system", "user", "assistant", "user"]
+    assert first.calls[1][3]["content"] == "[Kritiker]: två 1\n\n[Användaren]: fråga 2"
+
+
+def test_failed_answer_can_be_retried():
+    chat, model = Chat(), FakeModel()
+    chat.add_user("fråga")
     with pytest.raises(RuntimeError):
-        agent.run("fråga")
-    assert len(agent.messages) == 1
+        chat.ask("a", make("A", BrokenModel()))
+    chat.ask("a", make("A", model))
+    assert [e.text for e in chat.entries] == ["fråga", "svar 1"]
 
 
 def test_all_agent_files_load():

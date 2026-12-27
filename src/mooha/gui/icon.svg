@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4aa8ff"/><stop offset="1" stop-color="#0071e3"/></linearGradient></defs>
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#sky)"/>
+  <!-- horn -->
+  <path d="M176 152c-40-6-58-34-54-72 26 26 48 32 84 40z" fill="#f3dfb8"/>
+  <path d="M336 152c40-6 58-34 54-72-26 26-48 32-84 40z" fill="#f3dfb8"/>
+  <!-- oron -->
+  <path d="M158 178C112 140 66 154 46 186c26 40 72 50 116 32z" fill="#2b2b2e"/>
+  <path d="M354 178c46-38 92-24 112 8-26 40-72 50-116 32z" fill="#fff"/>
+  <path d="M142 186c-24-14-46-12-62 2 18 16 40 20 64 14z" fill="#f4a6b0"/>
+  <path d="M370 186c24-14 46-12 62 2-18 16-40 20-64 14z" fill="#f4a6b0"/>
+  <!-- huvud -->
+  <path id="head" d="M256 112c-70 0-114 40-114 104 0 58 22 96 30 148h168c8-52 30-90 30-148 0-64-44-104-114-104z" fill="#fff"/>
+  <path d="M236 113c-60 6-94 44-94 103 0 32 7 58 15 84 52-6 83-38 85-88 1-38-14-60-6-99z" fill="#2b2b2e"/>
+  <!-- mule -->
+  <ellipse cx="256" cy="364" rx="116" ry="78" fill="#f7b3bc"/>
+  <ellipse cx="212" cy="348" rx="15" ry="20" fill="#a8505f"/>
+  <ellipse cx="300" cy="348" rx="15" ry="20" fill="#a8505f"/>
+  <path d="M214 398c24 22 60 22 84 0" fill="none" stroke="#a8505f" stroke-width="12" stroke-linecap="round"/>
+  <!-- ögon -->
+  <circle cx="200" cy="232" r="24" fill="#fff"/><circle cx="203" cy="234" r="15" fill="#1d1d1f"/><circle cx="208" cy="228" r="5" fill="#fff"/>
+  <circle cx="312" cy="234" r="17" fill="#1d1d1f"/><circle cx="318" cy="227" r="6" fill="#fff"/>
+</svg>

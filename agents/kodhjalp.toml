@@ -1,4 +1,0 @@
-name = "Kodhjälp"
-model = "gpt-oss:20b"
-system_prompt = "Du hjälper till med Python. Förklara kort varför, inte bara hur. Svara på svenska."
-tools = []

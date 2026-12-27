@@ -12,24 +12,26 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, StringConstraints
 
-from mooha.agent import Agent, AgentConfig, load_config, save_config
-from mooha.models import ChatModel, explain_error, list_models
+from mooha.agent import AgentConfig, load_config, make_agent, save_config
+from mooha.chat import Chat
+from mooha.models import explain_error, list_models
 
 AGENTS_DIR = Path("agents")
-PAGE = Path(__file__).parent / "index.html"
+GUI_DIR = Path(__file__).parent
+FRESH = {"Cache-Control": "no-cache"}  # så att ändringar syns när sidan laddas om
 
 app = FastAPI()
 # Bara anrop till den egna datorn släpps in, inte från andra webbplatser.
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 
-running: dict[str, Agent] = {}  # ett pågående samtal per agent
+chat = Chat()  # samtalet som alla agenter delar
 lock = Lock()  # en ändring eller ett meddelande i taget
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
 
 
 class Message(BaseModel):
-    text: str
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 class Settings(BaseModel):
@@ -39,6 +41,7 @@ class Settings(BaseModel):
     model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     system_prompt: str
     temperature: float = Field(ge=0, le=2)
+    thinking: bool = False
 
 
 def agent_files() -> dict[str, Path]:
@@ -65,22 +68,25 @@ def new_id(name: str) -> str:
     return agent_id
 
 
-def make_model(config: AgentConfig) -> ChatModel:
-    return ChatModel(config.model, config.temperature)
-
-
-def get_agent(agent_id: str) -> Agent:
-    """Hämta agentens samtal, eller starta ett nytt."""
-    path = find_file(agent_id)
-    if agent_id not in running:
-        config = load_config(path)
-        running[agent_id] = Agent(config, make_model(config))
-    return running[agent_id]
-
-
 @app.get("/")
 def page():
-    return FileResponse(PAGE)
+    return FileResponse(GUI_DIR / "index.html", headers=FRESH)
+
+
+@app.get("/style.css")
+def style():
+    return FileResponse(GUI_DIR / "style.css", headers=FRESH)
+
+
+@app.get("/icon.svg")
+def icon():
+    return FileResponse(GUI_DIR / "icon.svg", media_type="image/svg+xml", headers=FRESH)
+
+
+@app.get("/app.js")
+def script():
+    # Typen sätts här, eftersom Windows ibland gissar fel för .js.
+    return FileResponse(GUI_DIR / "app.js", media_type="text/javascript", headers=FRESH)
 
 
 @app.get("/api/models")
@@ -112,8 +118,6 @@ def update_agent(agent_id: str, settings: Settings):
         # replace behåller det som inte syns i fönstret, till exempel tools.
         config = replace(load_config(path), **settings.model_dump())
         save_config(config, path)
-        if agent_id in running:
-            running[agent_id].configure(config, make_model(config))
         return {"id": agent_id}
 
 
@@ -121,29 +125,35 @@ def update_agent(agent_id: str, settings: Settings):
 def delete_agent(agent_id: str):
     with lock:
         find_file(agent_id).unlink()
-        running.pop(agent_id, None)
 
 
-@app.get("/api/agents/{agent_id}/messages")
-def messages(agent_id: str):
-    return get_agent(agent_id).messages[1:]  # hoppa över systemprompten
+@app.get("/api/chat")
+def get_chat():
+    return [asdict(entry) for entry in chat.entries]
 
 
-@app.post("/api/agents/{agent_id}/messages")
-def send(agent_id: str, message: Message):
+@app.post("/api/chat")
+def add_message(message: Message):
     with lock:
-        agent = get_agent(agent_id)
+        return asdict(chat.add_user(message.text))
+
+
+@app.post("/api/chat/replies/{agent_id}")
+def reply(agent_id: str):
+    """Låt en agent svara. Fönstret anropar detta en gång per agent, i tur och ordning."""
+    with lock:
+        # Filen läses varje gång, så ändrade inställningar gäller direkt.
+        config = load_config(find_file(agent_id))
         try:
-            return {"answer": agent.run(message.text)}
+            return asdict(chat.ask(agent_id, make_agent(config)))
         except httpx.HTTPError as error:
-            raise HTTPException(502, explain_error(error, agent.config.model))
+            raise HTTPException(502, explain_error(error, config.model))
 
 
-@app.delete("/api/agents/{agent_id}/messages")
-def reset(agent_id: str):
-    """Glöm samtalet. Agentens fil läses om vid nästa meddelande."""
+@app.delete("/api/chat")
+def clear_chat():
     with lock:
-        running.pop(agent_id, None)
+        chat.entries.clear()
 
 
 def main():

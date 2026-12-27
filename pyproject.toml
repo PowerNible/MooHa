@@ -6,6 +6,7 @@ dependencies = ["httpx", "fastapi", "uvicorn", "tomli-w"]
 
 [project.optional-dependencies]
 dev = ["pytest"]
+app = ["pywebview>=5", "pyinstaller"]
 
 [build-system]
 requires = ["hatchling"]

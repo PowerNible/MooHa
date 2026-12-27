@@ -1,0 +1,345 @@
+const TEMPLATES = {
+  "Kodare": ["Du är en erfaren programmerare. Skriv enkel och läsbar kod och förklara kort varför du valde lösningen. Säg till om något är oklart. Svara på svenska.", 0.2],
+  "Kritiker": ["Du letar efter fel, luckor och svaga argument. Börja med det allvarligaste. Var konkret och föreslå hur det kan rättas. Svara på svenska.", 0.3],
+  "Planerare": ["Du delar upp mål i små steg i rätt ordning. Säg vad som är klart när varje steg är gjort. Svara på svenska.", 0.4],
+  "Idéspruta": ["Du kommer med många olika idéer, även ovanliga. Håll varje idé till en eller två meningar. Svara på svenska.", 1],
+  "Sammanfattare": ["Du väger ihop det som sagts i samtalet till ett kort slutsvar. Lyft fram vad deltagarna är oense om. Svara på svenska.", 0.3],
+};
+const STORAGE = "mooha-order";
+const el = id => document.getElementById(id);
+const log = el("log"), text = el("text"), dialog = el("dialog");
+
+let agents = [];
+let order = readOrder();  // id för agenterna som svarar, i turordning
+let editing = null;       // agenten som ändras, eller null när en ny skapas
+let running = false;
+let stopping = false;
+
+const byId = id => agents.find(a => a.id === id);
+const agentUrl = id => `/api/agents/${encodeURIComponent(id)}`;
+
+function readOrder() {
+  try { return JSON.parse(localStorage.getItem(STORAGE)) ?? []; } catch { return []; }
+}
+function saveOrder() {
+  try { localStorage.setItem(STORAGE, JSON.stringify(order)); } catch { /* valet gäller ändå tills sidan stängs */ }
+}
+
+function make(tag, className, content) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (content !== undefined) node.textContent = content;
+  return node;
+}
+
+async function api(path, method = "GET", body) {
+  const options = { method };
+  if (body) {
+    options.headers = { "Content-Type": "application/json" };
+    options.body = JSON.stringify(body);
+  }
+  let response;
+  try { response = await fetch(path, options); }
+  catch { throw new Error("Når inte MooHa. Är servern igång?"); }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Något gick fel.");
+  return data;
+}
+
+/* ---------- Samtalet ---------- */
+
+// Visar den enklaste markdownen. Allt läggs in som text, aldrig som HTML.
+function inline(target, content) {
+  for (const piece of content.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/)) {
+    if (/^`.+`$/.test(piece)) target.append(make("code", "", piece.slice(1, -1)));
+    else if (/^\*\*.+\*\*$/.test(piece)) target.append(make("strong", "", piece.slice(2, -2)));
+    else target.append(piece);
+  }
+  return target;
+}
+
+function codeBlock(language, content) {
+  const copy = make("button", "plain", "Kopiera");
+  copy.type = "button";
+  copy.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(content); copy.textContent = "Kopierat"; }
+    catch { copy.textContent = "Gick inte att kopiera"; }
+    setTimeout(() => { copy.textContent = "Kopiera"; }, 1500);
+  });
+  const bar = make("div"), pre = make("pre"), box = make("div", "code");
+  bar.append(make("span", "", language || "kod"), copy);
+  pre.append(make("code", "", content));
+  box.append(bar, pre);
+  return box;
+}
+
+function format(content) {
+  const body = make("div", "body");
+  let list = null, paragraph = null;
+  // Udda delar är språket och koden i ett kodblock.
+  content.split(/^[ \t]*```([^\n`]*)\n([\s\S]*?)(?:^[ \t]*```[ \t]*$|$(?![\s\S]))/m).forEach((part, i, parts) => {
+    if (i % 3 === 1) return;
+    if (i % 3 === 2) {
+      list = paragraph = null;
+      body.append(codeBlock(parts[i - 1].trim(), part.trimEnd()));
+      return;
+    }
+    for (const line of part.split("\n")) {
+      const heading = line.match(/^#{1,6}\s+(.+)/);
+      const item = line.match(/^\s*(?:([-*+])|(\d+)[.)])\s+(.+)/);
+      if (!line.trim()) {
+        paragraph = null;
+      } else if (heading) {
+        list = paragraph = null;
+        body.append(inline(make("h3"), heading[1]));
+      } else if (item) {
+        const tag = item[1] ? "ul" : "ol";
+        paragraph = null;
+        if (list?.localName !== tag) {
+          list = make(tag);
+          if (item[2]) list.start = Number(item[2]);
+          body.append(list);
+        }
+        list.append(inline(make("li"), item[3]));
+      } else if (paragraph) {
+        paragraph.append("\n");
+        inline(paragraph, line);
+      } else {
+        list = null;
+        paragraph = inline(make("p"), line);
+        body.append(paragraph);
+      }
+    }
+  });
+  return body;
+}
+
+function add(node) {
+  el("chat").classList.remove("fresh");
+  log.append(node);
+  log.scrollTop = log.scrollHeight;
+  return node;
+}
+
+function showEntry(entry) {
+  if (entry.author === "user") {
+    const node = make("div", "user");
+    node.append(make("div", "", entry.text));
+    return add(node);
+  }
+  const node = make("article");
+  node.append(make("div", "name", entry.name), format(entry.text.trim() || "(tomt svar)"));
+  add(node);
+  // Börja läsa svaret uppifrån om det är längre än fönstret.
+  if (node.offsetHeight > log.clientHeight) node.scrollIntoView();
+  return node;
+}
+
+function showWaiting(name) {
+  const node = make("div", "waiting", `${name} skriver`);
+  add(node);
+  const began = Date.now();
+  const timer = setInterval(() => {
+    node.textContent = `${name} skriver, ${Math.round((Date.now() - began) / 1000)} s`;
+  }, 1000);
+  return () => { clearInterval(timer); node.remove(); };
+}
+
+function showError(message, retry) {
+  const node = make("p", "error", message + " ");
+  if (retry) {
+    const button = make("button", "plain", "Försök igen");
+    button.type = "button";
+    button.addEventListener("click", () => { node.remove(); retry(); });
+    node.append(button);
+  }
+  add(node);
+}
+
+function showEmpty() {
+  log.replaceChildren();
+  el("chat").classList.add("fresh");
+}
+
+async function loadChat() {
+  try {
+    const entries = await api("/api/chat");
+    showEmpty();
+    entries.forEach(showEntry);
+  } catch (error) { showError(error.message); }
+}
+
+// Agenterna svarar en i taget, så att nästa hinner se svaret före.
+async function runAgents(queue) {
+  setRunning(true);
+  while (queue.length && !stopping) {
+    const done = showWaiting(byId(queue[0])?.name ?? "Agent");
+    try {
+      const entry = await api(`/api/chat/replies/${encodeURIComponent(queue[0])}`, "POST");
+      done();
+      showEntry(entry);
+      queue = queue.slice(1);
+    } catch (error) {
+      done();
+      const left = queue;
+      showError(error.message, () => { if (!running) runAgents(left); });
+      break;
+    }
+  }
+  setRunning(false);
+  text.focus();
+}
+
+function setRunning(on) {
+  running = on;
+  stopping = false;
+  el("send").hidden = on;
+  el("stop").hidden = !on;
+  el("stop").disabled = false;
+  update();
+}
+
+el("form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const content = text.value.trim();
+  if (!content || running || !order.length) return;
+  log.querySelectorAll(".error").forEach(node => node.remove());
+  setRunning(true);
+  try {
+    showEntry(await api("/api/chat", "POST", { text: content }));
+    text.value = "";
+  } catch (error) {
+    setRunning(false);
+    return showError(error.message);
+  }
+  runAgents([...order]);
+});
+text.addEventListener("keydown", event => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    el("form").requestSubmit();
+  }
+});
+el("form").addEventListener("click", event => { if (!event.target.closest("button")) text.focus(); });
+el("stop").addEventListener("click", () => { stopping = true; el("stop").disabled = true; });
+el("reset").addEventListener("click", async () => {
+  try { await api("/api/chat", "DELETE"); showEmpty(); text.focus(); }
+  catch (error) { showError(error.message); }
+});
+
+/* ---------- Agentlistan ---------- */
+
+function update() {
+  el("order").textContent = order.map(id => byId(id).name).join(" → ") || "Välj en agent till vänster";
+  el("send").disabled = !order.length;
+  el("reset").disabled = el("new").disabled = running;
+  el("agents").replaceChildren(...agents.map(a => {
+    const position = order.indexOf(a.id) + 1;
+    const pick = make("button", "pick");
+    pick.type = "button";
+    pick.dataset.id = a.id;
+    pick.disabled = running;
+    pick.title = position ? "Ta bort från samtalet" : "Lägg till i samtalet";
+    pick.setAttribute("role", "checkbox");
+    pick.setAttribute("aria-checked", position > 0);
+    const who = make("span", "who");
+    who.append(make("span", "", a.name), make("small", "", a.model));
+    pick.append(make("span", "mark", position || ""), who);
+    pick.addEventListener("click", () => {
+      order = position ? order.filter(id => id !== a.id) : [...order, a.id];
+      saveOrder();
+      update();
+      el("agents").querySelector(`[data-id="${CSS.escape(a.id)}"]`).focus();
+    });
+    const edit = make("button", "edit");
+    edit.type = "button";
+    edit.disabled = running;
+    edit.setAttribute("aria-label", `Inställningar för ${a.name}`);
+    edit.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4" cy="10" r="1.7"/><circle cx="10" cy="10" r="1.7"/><circle cx="16" cy="10" r="1.7"/></svg>';
+    edit.addEventListener("click", () => openSettings(a));
+    const item = make("li");
+    item.append(pick, edit);
+    return item;
+  }));
+}
+
+async function loadAgents() {
+  try { agents = await api("/api/agents"); }
+  catch { return showError("Kunde inte läsa agenterna. Kontrollera filerna i agents/."); }
+  order = order.filter(byId);
+  if (!order.length && agents.length) order = [agents.find(a => a.id === "assistent")?.id ?? agents[0].id];
+  saveOrder();
+  update();
+}
+
+/* ---------- Inställningar ---------- */
+
+function setTemperature(value) {
+  el("temperature").value = value;
+  el("shown").textContent = Number(value).toLocaleString("sv", { minimumFractionDigits: 1 });
+}
+
+async function openSettings(target) {
+  editing = target;
+  el("title").textContent = target ? "Inställningar" : "Ny agent";
+  el("name").value = target?.name ?? "";
+  el("prompt").value = target?.system_prompt ?? "";
+  el("thinking").checked = target?.thinking ?? false;
+  setTemperature(target?.temperature ?? 0.7);
+  el("template").value = "";
+  el("problem").textContent = "";
+  el("remove").hidden = !target;
+
+  const wanted = target?.model ?? byId(order[0])?.model;
+  const model = el("model");
+  model.replaceChildren(...(wanted ? [new Option(wanted, wanted)] : []));
+  dialog.showModal();
+  try {
+    const installed = await api("/api/models");
+    const names = wanted && !installed.includes(wanted) ? [wanted, ...installed] : installed;
+    model.replaceChildren(...names.map(n => new Option(installed.includes(n) ? n : `${n} (inte installerad)`, n)));
+    if (wanted) model.value = wanted;
+    if (!names.length) el("problem").textContent = "Inga modeller är installerade i Ollama.";
+  } catch (error) { el("problem").textContent = error.message; }
+}
+
+el("template").append(new Option("Välj", ""), ...Object.keys(TEMPLATES).map(t => new Option(t, t)));
+el("template").addEventListener("change", event => {
+  const template = TEMPLATES[event.target.value];
+  if (!template) return;
+  el("prompt").value = template[0];
+  setTemperature(template[1]);
+  if (!el("name").value) el("name").value = event.target.value;
+});
+el("temperature").addEventListener("input", event => setTemperature(event.target.value));
+
+el("settings").addEventListener("submit", async event => {
+  event.preventDefault();
+  el("save").disabled = true;
+  const body = {
+    name: el("name").value,
+    model: el("model").value,
+    system_prompt: el("prompt").value,
+    temperature: Number(el("temperature").value),
+    thinking: el("thinking").checked,
+  };
+  try {
+    if (editing) await api(agentUrl(editing.id), "PUT", body);
+    else order.push((await api("/api/agents", "POST", body)).id);
+    await loadAgents();
+    dialog.close();
+  } catch (error) { el("problem").textContent = error.message; }
+  el("save").disabled = false;
+});
+el("remove").addEventListener("click", async () => {
+  if (!confirm(`Ta bort ${editing.name}? Agentens fil raderas.`)) return;
+  try {
+    await api(agentUrl(editing.id), "DELETE");
+    await loadAgents();
+    dialog.close();
+  } catch (error) { el("problem").textContent = error.message; }
+});
+el("new").addEventListener("click", () => openSettings(null));
+el("cancel").addEventListener("click", () => dialog.close());
+
+loadAgents().then(loadChat).then(() => text.focus());

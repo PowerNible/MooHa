@@ -15,6 +15,7 @@ class AgentConfig:
     tools: list[str]
     max_steps: int = 10
     temperature: float = 0.7
+    thinking: bool = False
 
 
 def load_config(path: Path) -> AgentConfig:
@@ -30,23 +31,23 @@ def save_config(config: AgentConfig, path: Path) -> None:
 
 
 class Agent:
+    """En roll kopplad till en modell. Minns inget själv, historiken finns i Chat."""
+
     def __init__(self, config: AgentConfig, model: ChatModel):
         self.config = config
         self.model = model
-        self.messages = [{"role": "system", "content": config.system_prompt}]
 
-    def configure(self, config: AgentConfig, model: ChatModel) -> None:
-        """Byt inställningar utan att glömma samtalet."""
-        self.config = config
-        self.model = model
-        self.messages[0] = {"role": "system", "content": config.system_prompt}
+    def answer(self, messages: list[dict], in_group: bool = False) -> str:
+        """Svara på ett samtal och returnera agentens slutsvar."""
+        prompt = self.config.system_prompt
+        if in_group:
+            prompt += (
+                "\n\nFlera deltar i samtalet. Inlägg från andra börjar med deras namn inom "
+                f"hakparentes. Du är {self.config.name}. Svara bara för dig själv och skriv "
+                "inte ditt eget namn först."
+            )
+        return self.model.chat([{"role": "system", "content": prompt}, *messages])
 
-    def run(self, text: str) -> str:
-        """Ta emot ett meddelande och returnera agentens slutsvar."""
-        question = {"role": "user", "content": text}
-        answer = self.model.chat(self.messages + [question])
-        # Sparas först när modellen har svarat, så att ett fel inte
-        # lämnar kvar en obesvarad fråga i samtalet.
-        self.messages.append(question)
-        self.messages.append({"role": "assistant", "content": answer})
-        return answer
+
+def make_agent(config: AgentConfig) -> Agent:
+    return Agent(config, ChatModel(config.model, config.temperature, config.thinking))

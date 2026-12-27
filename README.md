@@ -1,14 +1,33 @@
 # MooHa
 
-Modular harness for running local AI models, with a graphical interface for adding agents and customizing their behavior.
+A small, modular harness for running AI agents on your own computer. Give each agent a role and a model, and let several of them answer one after another in the same chat.
+
+![MooHa start screen](docs/screenshot.png)
+
+## Features
+
+- **Local models** through [Ollama](https://ollama.com). Your chats stay on your computer.
+- **Agents you define yourself:** role, model, temperature, and whether the model should think before answering.
+- **Several agents in one chat.** They answer in the order you pick them, and each one sees what the others wrote.
+- **Desktop app, web interface and terminal chat** built on the same code.
+
+The interface is currently in Swedish.
 
 ## Requirements
 
-- Python 3.11+
-- [Ollama](https://ollama.com/download)
-- A model, for example: `ollama pull qwen3.5:9b`
+- Python 3.11 or later
+- [Ollama](https://ollama.com/download), running
+- At least one model. The starter agent uses `qwen3.5:9b` (7.6 GB):
 
-## Getting started (Windows)
+  ```
+  ollama pull qwen3.5:9b
+  ```
+
+  On a smaller machine, pull a smaller model and select it in the agent's settings.
+
+## Getting started
+
+**Windows (PowerShell)**
 
 ```powershell
 git clone https://github.com/PowerNible/MooHa.git
@@ -18,6 +37,85 @@ py -m venv .venv
 .venv\Scripts\python -m mooha.gui.server
 ```
 
-Open http://localhost:8000.
+**macOS and Linux**
 
-Create and edit agents directly in the window: role, model and temperature. Each agent is saved as a file in `agents/`.
+```bash
+git clone https://github.com/PowerNible/MooHa.git
+cd MooHa
+python3 -m venv .venv
+.venv/bin/python -m pip install -e .
+.venv/bin/python -m mooha.gui.server
+```
+
+Then open http://localhost:8000. Stop the server with Ctrl+C.
+
+### Install as a Windows app
+
+To start MooHa from the desktop or the Start menu, run this from the project folder after the steps above:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+It builds `MooHa.exe` and adds shortcuts. Ollama still needs to be installed. Run it again to update. The app keeps its agents in `%APPDATA%\MooHa\agents`, separate from the project folder.
+
+To uninstall, delete the two shortcuts, `%LOCALAPPDATA%\Programs\MooHa` and `%APPDATA%\MooHa`.
+
+To chat in the terminal instead, run `python -m mooha.cli` with the same Python, from the project folder.
+
+## Using agents
+
+MooHa starts with a single agent. Click **Ny agent** to add more, or **⋯** next to an agent to change it. The numbers in the sidebar show who answers first.
+
+Each agent is a file in `agents/`, so you can also edit it by hand:
+
+```toml
+name = "Kritiker"
+model = "qwen3.5:9b"
+system_prompt = "You look for mistakes and weak arguments. Be specific."
+tools = []
+temperature = 0.3
+thinking = false
+```
+
+Agents you create are ignored by Git and stay on your computer.
+
+### Long chats
+
+Ollama uses a short context window by default on many graphics cards, so agents may forget the start of a long chat. Set `OLLAMA_CONTEXT_LENGTH`, for example to `16384`, and restart Ollama. A longer context uses more memory.
+
+## How it works
+
+| File | Responsibility |
+|---|---|
+| `models.py` | Talks to the model server |
+| `agent.py` | An agent: its settings, and how it answers |
+| `chat.py` | The conversation, and how each agent sees it |
+| `cli.py` | Terminal chat |
+| `gui/server.py` | Web server for the interface |
+| `gui/app.py` | Opens the interface in its own window |
+
+The GUI depends on the core, never the other way around. A model only knows the roles *user* and *assistant*, so `chat.py` gives every agent its own view: its own replies become *assistant*, and everything else becomes *user*, labelled with who wrote it.
+
+## Limitations
+
+- Chats are kept in memory and disappear when the server stops.
+- Agents cannot use tools yet. `tools.py` is a placeholder.
+- The server only accepts connections from your own computer.
+
+## Roadmap
+
+- [ ] Tools, starting with reading files from a chosen folder
+- [ ] Show replies while they are being written
+- [ ] Save chats
+- [ ] Test tasks for comparing agents and models
+- [ ] Ready-made `.exe` to download
+
+## Development
+
+```
+python -m pip install -e ".[dev]"
+python -m pytest
+```
+
+The tests use a fake model, so they run without Ollama.

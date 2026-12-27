@@ -3,15 +3,17 @@ from pathlib import Path
 
 import httpx
 
-from mooha.agent import Agent, load_config
-from mooha.models import ChatModel, explain_error
+from mooha.agent import load_config, make_agent
+from mooha.chat import Chat
+from mooha.models import explain_error
 
 
 def main():
-    """Ladda agenten, läs input, kör agent.run() och skriv ut svaret."""
+    """Chatta med en agent i terminalen."""
     path = Path(sys.argv[1] if len(sys.argv) > 1 else "agents/assistent.toml")
     config = load_config(path)
-    agent = Agent(config, ChatModel(config.model, config.temperature))
+    agent = make_agent(config)
+    chat = Chat()
     print(f"{config.name} ({config.model}). Skriv exit för att avsluta.")
 
     while True:
@@ -20,8 +22,9 @@ def main():
             break
         if not text:
             continue
+        chat.add_user(text)
         try:
-            print(f"AI: {agent.run(text)}")
+            print(f"AI: {chat.ask(path.stem, agent).text}")
         except httpx.HTTPError as error:
             print(explain_error(error, config.model))
 
