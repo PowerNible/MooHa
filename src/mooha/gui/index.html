@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MooHa</title>
+<style>
+  :root { color-scheme: light dark; --line: light-dark(#d5d5d0, #3c3c3a); --mine: light-dark(#e4ecf7, #26374d); }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100dvh; display: flex; flex-direction: column; font: 16px/1.5 system-ui, sans-serif; }
+  header, form { display: flex; gap: 8px; padding: 12px 16px; align-items: center; }
+  header { border-bottom: 1px solid var(--line); }
+  form { border-top: 1px solid var(--line); align-items: flex-end; }
+  h1 { font-size: 18px; margin: 0 auto 0 0; }
+  main { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  main p { margin: 0; max-width: 70ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .user { align-self: flex-end; background: var(--mine); padding: 8px 12px; border-radius: 8px; }
+  .error { color: light-dark(#b00020, #ff8a8a); }
+  .wait { opacity: .65; }
+  textarea { flex: 1; resize: vertical; }
+  textarea, button, select { font: inherit; padding: 8px 10px; min-width: 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>MooHa</h1>
+  <select id="agent" aria-label="Agent"></select>
+  <button id="reset" type="button">Nytt samtal</button>
+</header>
+<main id="log" aria-live="polite"></main>
+<form id="form">
+  <textarea id="text" rows="2" aria-label="Meddelande" placeholder="Skriv ett meddelande"></textarea>
+  <button id="send">Skicka</button>
+</form>
+<script>
+const el = id => document.getElementById(id);
+const log = el("log"), agent = el("agent"), text = el("text");
+const url = () => `/api/agents/${encodeURIComponent(agent.value)}/messages`;
+
+function show(role, content) {
+  const p = document.createElement("p");
+  p.className = role;
+  p.textContent = content;
+  log.append(p);
+  p.scrollIntoView();
+  return p;
+}
+
+async function api(path, options) {
+  const response = await fetch(path, options);
+  const data = await response.json();
+  if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Något gick fel.");
+  return data;
+}
+
+function busy(on) {
+  for (const id of ["send", "reset", "agent"]) el(id).disabled = on;
+}
+
+async function loadMessages() {
+  log.replaceChildren();
+  try {
+    for (const m of await api(url())) show(m.role, m.content);
+  } catch (error) { show("error", error.message); }
+}
+
+async function start() {
+  try {
+    const agents = await api("/api/agents");
+    for (const a of agents) agent.add(new Option(`${a.name} (${a.model})`, a.id));
+    if (agents.length) await loadMessages();
+    else { show("error", "Hittar inga agenter. Starta servern från projektmappen."); busy(true); }
+  } catch (error) { show("error", "Kunde inte läsa agenterna. Kontrollera filerna i agents/."); }
+}
+
+el("form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const content = text.value.trim();
+  if (!content || el("send").disabled) return;
+  text.value = "";
+  busy(true);
+  show("user", content);
+  const wait = show("wait", "Tänker...");
+  try {
+    const data = await api(url(), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: content }),
+    });
+    wait.remove();
+    show("assistant", data.answer);
+  } catch (error) {
+    wait.remove();
+    show("error", error.message);
+    text.value = content;
+  }
+  busy(false);
+  text.focus();
+});
+
+text.addEventListener("keydown", event => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    el("form").requestSubmit();
+  }
+});
+agent.addEventListener("change", loadMessages);
+el("reset").addEventListener("click", async () => {
+  await api(url(), { method: "DELETE" });
+  loadMessages();
+});
+start();
+</script>
+</body>
+</html>

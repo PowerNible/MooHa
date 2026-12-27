@@ -2,7 +2,10 @@
 name = "mooha"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["httpx"]
+dependencies = ["httpx", "fastapi", "uvicorn"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
 
 [build-system]
 requires = ["hatchling"]
