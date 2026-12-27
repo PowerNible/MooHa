@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from mooha.agent import Agent, AgentConfig, load_config
-from mooha.chat import Chat
+from mooha.chat import Chat, load_chat, save_chat
 
 
 class FakeModel:
@@ -63,6 +63,17 @@ def test_failed_answer_can_be_retried():
         chat.ask("a", make("A", BrokenModel()))
     chat.ask("a", make("A", model))
     assert [e.text for e in chat.entries] == ["fråga", "svar 1"]
+
+
+def test_chat_survives_saving(tmp_path):
+    chat = Chat()
+    chat.add_user("Å" * 80 + "\nrad 2")
+    chat.ask("a", make("Örjan", FakeModel()))
+    save_chat(chat, tmp_path / "c.json")
+    loaded = load_chat(tmp_path / "c.json")
+    assert loaded.entries == chat.entries
+    assert loaded.title == "Å" * 59 + "…"
+    assert [p.name for p in tmp_path.iterdir()] == ["c.json"]
 
 
 def test_all_agent_files_load():

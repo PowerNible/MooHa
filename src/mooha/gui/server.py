@@ -1,6 +1,7 @@
 import re
 import unicodedata
 from dataclasses import asdict, replace
+from datetime import datetime
 from pathlib import Path
 from threading import Lock
 from typing import Annotated
@@ -13,10 +14,11 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, StringConstraints
 
 from mooha.agent import AgentConfig, load_config, make_agent, save_config
-from mooha.chat import Chat
+from mooha.chat import Chat, load_chat, save_chat
 from mooha.models import explain_error, list_models
 
 AGENTS_DIR = Path("agents")
+CHATS_DIR = Path("chats")
 GUI_DIR = Path(__file__).parent
 FRESH = {"Cache-Control": "no-cache"}  # så att ändringar syns när sidan laddas om
 
@@ -24,7 +26,6 @@ app = FastAPI()
 # Bara anrop till den egna datorn släpps in, inte från andra webbplatser.
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 
-chat = Chat()  # samtalet som alla agenter delar
 lock = Lock()  # en ändring eller ett meddelande i taget
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
@@ -66,6 +67,33 @@ def new_id(name: str) -> str:
     while agent_id in agent_files():
         agent_id, number = f"{base}-{number}", number + 1
     return agent_id
+
+
+def chat_files() -> dict[str, Path]:
+    return {path.stem: path for path in CHATS_DIR.glob("*.json")}
+
+
+def find_chat(chat_id: str) -> Path:
+    files = chat_files()
+    if chat_id not in files:
+        raise HTTPException(404, "Samtalet finns inte.")
+    return files[chat_id]
+
+
+def open_chat(path: Path) -> Chat:
+    try:
+        return load_chat(path)
+    except (OSError, ValueError, KeyError, TypeError):
+        raise HTTPException(500, "Samtalet går inte att läsa.")
+
+
+def new_chat_id() -> str:
+    """Tiden då samtalet började, till exempel "2026-01-31-154502"."""
+    base = datetime.now().strftime("%Y-%m-%d-%H%M%S")
+    chat_id, number = base, 2
+    while chat_id in chat_files():
+        chat_id, number = f"{base}-{number}", number + 1
+    return chat_id
 
 
 @app.get("/")
@@ -127,33 +155,64 @@ def delete_agent(agent_id: str):
         find_file(agent_id).unlink()
 
 
-@app.get("/api/chat")
-def get_chat():
-    return [asdict(entry) for entry in chat.entries]
+@app.get("/api/chats")
+def list_chats():
+    """Sparade samtal, det senast använda först."""
+    found = []
+    for chat_id, path in chat_files().items():
+        try:
+            found.append((path.stat().st_mtime_ns, chat_id, load_chat(path).title))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue  # en trasig eller nyss borttagen fil ska inte dölja de andra
+    return [{"id": chat_id, "title": title} for _, chat_id, title in sorted(found, reverse=True)]
 
 
-@app.post("/api/chat")
-def add_message(message: Message):
+@app.post("/api/chats")
+def create_chat(message: Message):
+    """Samtalet skapas med sitt första inlägg, så att det aldrig sparas tomma samtal."""
     with lock:
-        return asdict(chat.add_user(message.text))
+        CHATS_DIR.mkdir(parents=True, exist_ok=True)
+        chat, chat_id = Chat(), new_chat_id()
+        entry = chat.add_user(message.text)
+        save_chat(chat, CHATS_DIR / f"{chat_id}.json")
+        return {"id": chat_id, "entry": asdict(entry)}
 
 
-@app.post("/api/chat/replies/{agent_id}")
-def reply(agent_id: str):
+@app.get("/api/chats/{chat_id}")
+def get_chat(chat_id: str):
+    return [asdict(entry) for entry in open_chat(find_chat(chat_id)).entries]
+
+
+@app.post("/api/chats/{chat_id}/messages")
+def add_message(chat_id: str, message: Message):
+    with lock:
+        path = find_chat(chat_id)
+        chat = open_chat(path)
+        entry = chat.add_user(message.text)
+        save_chat(chat, path)
+        return {"id": chat_id, "entry": asdict(entry)}
+
+
+@app.post("/api/chats/{chat_id}/replies/{agent_id}")
+def reply(chat_id: str, agent_id: str):
     """Låt en agent svara. Fönstret anropar detta en gång per agent, i tur och ordning."""
     with lock:
+        path = find_chat(chat_id)
+        chat = open_chat(path)
         # Filen läses varje gång, så ändrade inställningar gäller direkt.
         config = load_config(find_file(agent_id))
         try:
-            return asdict(chat.ask(agent_id, make_agent(config)))
+            entry = chat.ask(agent_id, make_agent(config))
         except httpx.HTTPError as error:
             raise HTTPException(502, explain_error(error, config.model))
+        save_chat(chat, path)
+        return asdict(entry)
 
 
-@app.delete("/api/chat")
-def clear_chat():
+@app.delete("/api/chats/{chat_id}")
+def delete_chat(chat_id: str):
     with lock:
-        chat.entries.clear()
+        find_chat(chat_id).unlink()
 
 
 def main():

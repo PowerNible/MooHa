@@ -16,7 +16,7 @@ PORT = 8765
 
 
 def data_dir() -> Path:
-    """Här sparas agenterna, så att de finns kvar när programmet uppdateras."""
+    """Här sparas agenter och samtal, så att de finns kvar när programmet uppdateras."""
     return Path(os.environ.get("APPDATA", Path.home() / ".local" / "share")) / "MooHa"
 
 
@@ -43,6 +43,7 @@ def open_socket() -> socket.socket:
 def main():
     if getattr(sys, "frozen", False):  # körs som MooHa.exe
         server.AGENTS_DIR = prepare_agents(data_dir() / "agents", Path(sys._MEIPASS) / "agents")
+        server.CHATS_DIR = data_dir() / "chats"
 
     sock = open_socket()
     # log_config=None, eftersom ett program utan konsol inte har någonstans att logga.

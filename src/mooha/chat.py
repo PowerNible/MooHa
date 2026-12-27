@@ -1,8 +1,13 @@
-from dataclasses import dataclass
+import json
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from threading import Lock
 
 from mooha.agent import Agent
 
 USER = "user"
+
+_files = Lock()  # Windows kan inte byta ut en fil medan den läses
 
 
 @dataclass
@@ -17,6 +22,12 @@ class Chat:
 
     def __init__(self):
         self.entries: list[Entry] = []
+
+    @property
+    def title(self) -> str:
+        """Första raden i första inlägget, avkortad."""
+        line = self.entries[0].text.strip().split("\n")[0] if self.entries else ""
+        return line if len(line) <= 60 else line[:59].rstrip() + "…"
 
     def add_user(self, text: str) -> Entry:
         entry = Entry(USER, "Användaren", text)
@@ -52,3 +63,22 @@ class Chat:
             else:
                 messages.append({"role": role, "content": text})
         return messages
+
+
+def load_chat(path: Path) -> Chat:
+    """Läs ett samtal från en .json-fil."""
+    with _files:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    chat = Chat()
+    chat.entries = [Entry(**entry) for entry in data["entries"]]
+    return chat
+
+
+def save_chat(chat: Chat, path: Path) -> None:
+    """Skriv ett samtal till en .json-fil."""
+    data = {"entries": [asdict(entry) for entry in chat.entries]}
+    # Skrivs bredvid och byts sedan ut, så att ett avbrott aldrig lämnar en halv fil.
+    draft = path.with_suffix(".tmp")
+    draft.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    with _files:
+        draft.replace(path)

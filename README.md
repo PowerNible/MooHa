@@ -9,6 +9,7 @@ A small, modular harness for running AI agents on your own computer. Give each a
 - **Local models** through [Ollama](https://ollama.com). Your chats stay on your computer.
 - **Agents you define yourself:** role, model, temperature, and whether the model should think before answering.
 - **Several agents in one chat.** They answer in the order you pick them, and each one sees what the others wrote.
+- **Saved chats.** Open an earlier chat from the sidebar and carry on.
 - **Desktop app, web interface and terminal chat** built on the same code.
 
 The interface is currently in Swedish.
@@ -57,7 +58,7 @@ To start MooHa from the desktop or the Start menu, run this from the project fol
 powershell -ExecutionPolicy Bypass -File install.ps1
 ```
 
-It builds `MooHa.exe` and adds shortcuts. Ollama still needs to be installed. Run it again to update. The app keeps its agents in `%APPDATA%\MooHa\agents`, separate from the project folder.
+It builds `MooHa.exe` and adds shortcuts. Ollama still needs to be installed. Run it again to update. The app keeps its agents and chats in `%APPDATA%\MooHa`, separate from the project folder.
 
 To uninstall, delete the two shortcuts, `%LOCALAPPDATA%\Programs\MooHa` and `%APPDATA%\MooHa`.
 
@@ -80,6 +81,10 @@ thinking = false
 
 Agents you create are ignored by Git and stay on your computer.
 
+### Saved chats
+
+Every chat is saved as a JSON file in `chats/` after each message. The files are ignored by Git. Chats in the terminal are not saved.
+
 ### Long chats
 
 Ollama uses a short context window by default on many graphics cards, so agents may forget the start of a long chat. Set `OLLAMA_CONTEXT_LENGTH`, for example to `16384`, and restart Ollama. A longer context uses more memory.
@@ -90,7 +95,7 @@ Ollama uses a short context window by default on many graphics cards, so agents 
 |---|---|
 | `models.py` | Talks to the model server |
 | `agent.py` | An agent: its settings, and how it answers |
-| `chat.py` | The conversation, and how each agent sees it |
+| `chat.py` | The conversation, how each agent sees it, and saving it to a file |
 | `cli.py` | Terminal chat |
 | `gui/server.py` | Web server for the interface |
 | `gui/app.py` | Opens the interface in its own window |
@@ -99,7 +104,6 @@ The GUI depends on the core, never the other way around. A model only knows the 
 
 ## Limitations
 
-- Chats are kept in memory and disappear when the server stops.
 - Agents cannot use tools yet. `tools.py` is a placeholder.
 - The server only accepts connections from your own computer.
 
@@ -107,7 +111,6 @@ The GUI depends on the core, never the other way around. A model only knows the 
 
 - [ ] Tools, starting with reading files from a chosen folder
 - [ ] Show replies while they are being written
-- [ ] Save chats
 - [ ] Test tasks for comparing agents and models
 - [ ] Ready-made `.exe` to download
 

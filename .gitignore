@@ -7,6 +7,9 @@ dist/
 *.gguf
 *.safetensors
 
+# Sparade samtal
+/chats/
+
 # Egna agenter stannar på datorn. Bara startagenten följer med repot.
 agents/*
 !agents/assistent.toml

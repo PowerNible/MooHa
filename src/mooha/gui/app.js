@@ -6,17 +6,22 @@ const TEMPLATES = {
   "Sammanfattare": ["Du väger ihop det som sagts i samtalet till ett kort slutsvar. Lyft fram vad deltagarna är oense om. Svara på svenska.", 0.3],
 };
 const STORAGE = "mooha-order";
+const OPEN_CHAT = "mooha-chat";
 const el = id => document.getElementById(id);
 const log = el("log"), text = el("text"), dialog = el("dialog");
 
 let agents = [];
 let order = readOrder();  // id för agenterna som svarar, i turordning
+let chats = [];
+let current = null;       // id för det öppna samtalet, eller null innan det första inlägget
+let opening = null;       // samtalet som senast klickades på, tills det har lästs in
 let editing = null;       // agenten som ändras, eller null när en ny skapas
 let running = false;
 let stopping = false;
 
 const byId = id => agents.find(a => a.id === id);
 const agentUrl = id => `/api/agents/${encodeURIComponent(id)}`;
+const chatUrl = id => `/api/chats/${encodeURIComponent(id)}`;
 
 function readOrder() {
   try { return JSON.parse(localStorage.getItem(STORAGE)) ?? []; } catch { return []; }
@@ -161,12 +166,67 @@ function showEmpty() {
   el("chat").classList.add("fresh");
 }
 
-async function loadChat() {
+function setCurrent(id) {
+  current = id;
+  opening = null;
+  // Minns samtalet när sidan laddas om, men inte när programmet startas på nytt.
+  try { id ? sessionStorage.setItem(OPEN_CHAT, id) : sessionStorage.removeItem(OPEN_CHAT); } catch { /* går bra ändå */ }
+  updateChats();
+}
+
+function newChat() {
+  setCurrent(null);
+  showEmpty();
+  text.focus();
+}
+
+async function openChat(id) {
+  opening = id;
   try {
-    const entries = await api("/api/chat");
+    const entries = await api(chatUrl(id));
+    if (opening !== id || running) return;  // något annat hann hända under tiden
+    setCurrent(id);
     showEmpty();
     entries.forEach(showEntry);
+    text.focus();
+  } catch (error) { if (opening === id) showError(error.message); }
+}
+
+async function removeChat(chat) {
+  if (!confirm(`Ta bort samtalet "${chat.title}"?`)) return;
+  try {
+    await api(chatUrl(chat.id), "DELETE");
+    if (opening === chat.id) opening = null;
+    if (current === chat.id) newChat();
   } catch (error) { showError(error.message); }
+  await loadChats();
+}
+
+async function loadChats() {
+  try { chats = await api("/api/chats"); }
+  catch (error) { return showError(error.message); }
+  updateChats();
+}
+
+function updateChats() {
+  el("chats-label").hidden = !chats.length;
+  el("chats").replaceChildren(...chats.map(chat => {
+    const open = make("button", "open", chat.title);
+    open.type = "button";
+    open.title = chat.title;
+    open.disabled = running;
+    open.addEventListener("click", () => openChat(chat.id));
+    const remove = make("button", "edit");
+    remove.type = "button";
+    remove.disabled = running;
+    remove.setAttribute("aria-label", `Ta bort samtalet ${chat.title}`);
+    remove.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15"/></svg>';
+    remove.addEventListener("click", () => removeChat(chat));
+    const item = make("li");
+    if (chat.id === current) item.setAttribute("aria-current", "true");
+    item.append(open, remove);
+    return item;
+  }));
 }
 
 // Agenterna svarar en i taget, så att nästa hinner se svaret före.
@@ -175,7 +235,7 @@ async function runAgents(queue) {
   while (queue.length && !stopping) {
     const done = showWaiting(byId(queue[0])?.name ?? "Agent");
     try {
-      const entry = await api(`/api/chat/replies/${encodeURIComponent(queue[0])}`, "POST");
+      const entry = await api(`${chatUrl(current)}/replies/${encodeURIComponent(queue[0])}`, "POST");
       done();
       showEntry(entry);
       queue = queue.slice(1);
@@ -206,12 +266,15 @@ el("form").addEventListener("submit", async event => {
   log.querySelectorAll(".error").forEach(node => node.remove());
   setRunning(true);
   try {
-    showEntry(await api("/api/chat", "POST", { text: content }));
+    const sent = await api(current ? `${chatUrl(current)}/messages` : "/api/chats", "POST", { text: content });
+    setCurrent(sent.id);
+    showEntry(sent.entry);
     text.value = "";
   } catch (error) {
     setRunning(false);
     return showError(error.message);
   }
+  loadChats();
   runAgents([...order]);
 });
 text.addEventListener("keydown", event => {
@@ -222,14 +285,12 @@ text.addEventListener("keydown", event => {
 });
 el("form").addEventListener("click", event => { if (!event.target.closest("button")) text.focus(); });
 el("stop").addEventListener("click", () => { stopping = true; el("stop").disabled = true; });
-el("reset").addEventListener("click", async () => {
-  try { await api("/api/chat", "DELETE"); showEmpty(); text.focus(); }
-  catch (error) { showError(error.message); }
-});
+el("reset").addEventListener("click", newChat);
 
 /* ---------- Agentlistan ---------- */
 
 function update() {
+  updateChats();
   el("order").textContent = order.map(id => byId(id).name).join(" → ") || "Välj en agent till vänster";
   el("send").disabled = !order.length;
   el("reset").disabled = el("new").disabled = running;
@@ -342,4 +403,12 @@ el("remove").addEventListener("click", async () => {
 el("new").addEventListener("click", () => openSettings(null));
 el("cancel").addEventListener("click", () => dialog.close());
 
-loadAgents().then(loadChat).then(() => text.focus());
+async function start() {
+  await loadAgents();
+  await loadChats();
+  let last = null;
+  try { last = sessionStorage.getItem(OPEN_CHAT); } catch { /* börja med ett nytt samtal */ }
+  if (!current && !running && chats.some(chat => chat.id === last)) await openChat(last);
+  text.focus();
+}
+start();

@@ -36,18 +36,26 @@ button:disabled { opacity: .4; cursor: default; }
 aside { background: var(--side); border-right: 1px solid var(--line); padding: 20px 12px 12px; display: flex; flex-direction: column; min-height: 0; }
 aside h1 { font-size: 22px; font-weight: 700; letter-spacing: -.02em; padding: 0 8px; display: flex; align-items: center; gap: 10px; }
 .label { font-size: 12px; font-weight: 600; color: var(--muted); padding: 20px 8px 4px; }
-#agents { list-style: none; margin: 0; padding: 0; flex: 1; overflow-y: auto; }
-#agents li { display: flex; align-items: center; border-radius: 10px; }
-#agents li:hover { background: color-mix(in srgb, var(--text) 5%, transparent); }
+aside ul { list-style: none; margin: 0; padding: 0; overflow-y: auto; }
+#agents { flex: 0 1 auto; }
+#chats { flex: 1 1 0; min-height: 30%; }
+aside li { display: flex; align-items: center; border-radius: 10px; }
+aside li:hover { background: color-mix(in srgb, var(--text) 5%, transparent); }
 .pick { flex: 1; display: flex; align-items: center; gap: 10px; padding: 8px; text-align: left; border-radius: 10px; }
 .mark { flex: none; width: 22px; height: 22px; border-radius: 50%; border: 1.5px solid var(--muted); display: grid; place-items: center; font-size: 12px; font-weight: 600; }
 [aria-checked=true] .mark { background: var(--accent); border-color: var(--accent); color: #fff; }
 .who { min-width: 0; display: block; }
 .who > * { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .who small { color: var(--muted); font-size: 12px; }
+[aria-current=true] { font-weight: 600; background: color-mix(in srgb, var(--text) 8%, transparent); }
+.open { flex: 1; padding: 7px 8px; text-align: left; border-radius: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .edit { flex: none; width: 36px; height: 36px; border-radius: 50%; color: var(--link); }
 .edit svg { display: block; margin: auto; width: 18px; fill: currentColor; }
-#new { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 10px 4px 4px; padding: 10px; border-radius: 12px; background: var(--accent); color: #fff; font-weight: 600; }
+#chats .edit { color: var(--muted); opacity: 0; }
+#chats li:hover .edit:enabled, #chats .edit:focus-visible { opacity: 1; }
+#chats .edit svg { width: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+@media (hover: none) { #chats .edit { opacity: 1; } }
+#new { flex: none; display: flex; align-items: center; justify-content: center; gap: 8px; margin: 10px 4px 4px; padding: 10px; border-radius: 12px; background: var(--accent); color: #fff; font-weight: 600; }
 #new:hover:enabled { background: #0063c7; }
 #new svg { width: 18px; fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; }
 
@@ -122,6 +130,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 
 @media (max-width: 700px) {
   body { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
-  aside { border: 0; border-bottom: 1px solid var(--line); padding: 12px; max-height: 38dvh; }
+  aside { border: 0; border-bottom: 1px solid var(--line); padding: 12px; max-height: 38dvh; overflow-y: auto; }
+  #agents, #chats { flex: none; min-height: 0; overflow: visible; }
   #greeting { font-size: 26px; }
 }
