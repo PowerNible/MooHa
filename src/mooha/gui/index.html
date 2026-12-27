@@ -12,7 +12,7 @@
   <h2 id="chats-label" class="label" hidden>Samtal</h2><ul id="chats" aria-labelledby="chats-label"></ul>
 </aside>
 <section id="chat" class="fresh">
-  <header><button id="reset" class="plain" type="button">Nytt samtal</button></header>
+  <header><button id="show-trace" class="plain" type="button">Logg</button><button id="reset" class="plain" type="button">Nytt samtal</button></header>
   <main id="log" aria-live="polite"></main>
   <h2 id="greeting">Vad ska vi göra?</h2>
   <form id="form">
@@ -33,7 +33,17 @@
     <div class="group"><label>Temperatur <input name="temperature" type="range" min="0" max="2" step="0.1"><output id="shown"></output></label>
       <label>Tänk före svar <input name="thinking" type="checkbox" role="switch"></label></div>
     <p class="caption">Låg temperatur ger jämnare svar, hög ger mer varierade. Tänkande kan ge bättre svar på svåra frågor men tar mycket längre tid.</p>
-    <label class="group">Mapp <input name="folder" autocomplete="off" spellcheck="false" placeholder="Ingen"><button id="pick-folder" class="plain" type="button">Välj</button></label>
-    <p class="caption">Agenten kan läsa alla filer i mappen och dess undermappar, men aldrig ändra dem.</p>
+    <div class="group"><label>Mapp <input name="folder" autocomplete="off" spellcheck="false" placeholder="Ingen"><button id="pick-folder" class="plain" type="button">Välj</button></label>
+      <label>Får ändra filer och köra kommandon <input name="can_change" type="checkbox" role="switch"></label></div>
+    <p class="caption">Agenten når bara mappen och dess undermappar, och kommandon körs i en sandlåda utan nätverk. Den frågar dig innan den ändrar en fil, kör ett kommando eller hämtar en webbsida.</p>
+    <details class="group"><summary>Avancerat</summary>
+      <label class="stack">Tillåt utan att fråga <textarea name="allow" rows="3" spellcheck="false" placeholder="kör python -m pytest*&#10;skriv src/*&#10;hämta docs.python.org"></textarea></label>
+      <label>Kontroll efter ändringar <input name="check" autocomplete="off" spellcheck="false" placeholder="Till exempel python -m pytest"></label>
+      <label>Sandlåda <input name="sandbox" autocomplete="off" spellcheck="false" placeholder="Ingen, kör direkt på datorn"></label>
+      <label class="stack">MCP-servrar <textarea name="mcp" rows="2" spellcheck="false" placeholder="uvx mcp-server-git"></textarea></label>
+      <label>Modellserver <input name="server" autocomplete="off" spellcheck="false"></label>
+      <label>Kontext i tokens <input name="context" type="number" min="2048"></label>
+      <label>Högst antal steg <input name="max_steps" type="number" min="1" max="1000"></label></details>
     <button id="remove" class="group error" type="button">Ta bort agent</button>
 </form></dialog>
+<dialog id="trace" aria-label="Logg"><form method="dialog"><button class="plain">Stäng</button></form><div id="rows"></div></dialog>

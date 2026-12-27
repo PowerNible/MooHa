@@ -8,9 +8,11 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
-from mooha import core
-from mooha.core import Agent, Problem
+from mooha import Problem, core
+from mooha.core import Agent
 from mooha.gui import server
+from mooha.model import new_call
+from mooha.tools import TOOLS
 
 sys.modules.setdefault("webview", SimpleNamespace())  # testerna öppnar inget fönster
 from mooha.gui.app import open_socket, use_folder  # noqa: E402
@@ -36,13 +38,20 @@ def test_agents_are_files(call, tmp_path):
     assert Agent.load(tmp_path / "agents/a.toml") == Agent("Örjan", "m1", "Hej", ["read_file"], 3, 0.2)
     call("delete", kind="agents", id="a")
     assert [agent["id"] for agent in call("get_all")["agents"]] == [second, first]
-    # En agent med mapp får verktyg.
-    id = call("save_agent", **SETTINGS, folder=f'"{tmp_path}"')
-    agent = Agent.load(tmp_path / f"agents/{id}.toml")
-    assert (agent.folder, agent.tools) == (str(tmp_path), ["list_files", "read_file"])
+
+def test_tools_follow_the_settings(call, tmp_path):
+    id = call("save_agent", **SETTINGS, folder=f'"{tmp_path}"', allow="kör ls\n\n skriv * ", context="4096")
+    load = lambda: Agent.load(tmp_path / f"agents/{id}.toml")  # noqa: E731
+    assert (load().folder, load().allow, load().context) == (str(tmp_path), ["kör ls", "skriv *"], 4096)
+    assert "read_file" in load().tools and "write_file" not in load().tools
+    call("save_agent", id=id, **SETTINGS, can_change=True)
+    assert load().tools == list(TOOLS) and call("get_all")["agents"][0]["can_change"]
+    (tmp_path / f"agents/{id}.toml").write_text((tmp_path / f"agents/{id}.toml").read_text(encoding="utf-8").replace('"write_file", ', ""), encoding="utf-8")
+    call("save_agent", id=id, **SETTINGS, can_change=True)
+    assert "write_file" not in load().tools  # en egen lista får vara kvar
 
 @pytest.mark.parametrize("change", [
-    {"temperature": 3}, {"temperature": "x"}, {"name": "  "}, {"model": ""}, {"folder": "agents"}, {"folder": "/saknas"},
+    {"temperature": 3}, {"temperature": "x"}, {"name": "  "}, {"model": ""}, {"folder": "agents"}, {"folder": "/saknas"}, {"context": 100}, {"max_steps": ""},
     {"id": "../a"}, {"id": "saknas"}])  # fmt: skip
 def test_bad_settings_are_rejected(call, change):
     call("save_agent", 400, **SETTINGS | change)
@@ -74,6 +83,28 @@ def test_answer(call, monkeypatch):
     call("save_agent", id=agent_id, **SETTINGS | {"temperature": 1.5, "thinking": True})  # gäller direkt
     assert call("answer", id=id, agent_id=agent_id) == [{"text": "1.5"}, {"error": "nere"}]
     assert [entry["text"] for entry in call("get_chat", id=id)] == ["fråga", "0.2"]
+
+@pytest.mark.parametrize("choice, content, allow", [("yes", "ny", []), ("always", "ny", ["skriv a.txt"]), ("no", "gammal", [])])
+def test_user_decides(call, tmp_path, monkeypatch, choice, content, allow):
+    (tmp_path / "a.txt").write_text("gammal")
+    async def stream(agent, messages, tools):
+        yield [] if messages[-1]["role"] == "tool" else [new_call("1", "write_file", '{"path": "a.txt", "content": "ny"}')]
+    async def run(given):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(server.app), base_url="http://localhost/api") as http:
+            answer = asyncio.create_task(http.post("/answer", json=given))
+            while given["id"] not in server.asked:
+                await asyncio.sleep(0.01)
+            await http.post("/decide", json={"id": given["id"], "choice": choice})
+            return [json.loads(line) for line in (await asyncio.wait_for(answer, 5)).text.splitlines()]
+    monkeypatch.setattr(core, "stream", stream)
+    agent_id, id = call("save_agent", **SETTINGS, folder=str(tmp_path), can_change=True), call("send", text="fråga")["id"]
+    events = asyncio.run(run({"id": id, "agent_id": agent_id}))
+    assert events[0] == {"ask": "skriv a.txt", "detail": "@@ -1 +1 @@\n-gammal\n+ny"} and "entry" in events[-1]
+    assert (tmp_path / "a.txt").read_text() == content and Agent.load(tmp_path / f"agents/{agent_id}.toml").allow == allow
+    assert [entry["kind"] for entry in call("get_log", id=id)] == ["model", "approval", "tool", "model"]
+    (tmp_path / f"chats/{id}").mkdir()
+    call("delete", kind="chats", id=id)
+    assert not list((tmp_path / "chats").iterdir()) and not server.asked
 
 @pytest.mark.parametrize("written, saved", [("halvt", ["fråga", "halvt"]), ("", ["fråga"])])
 def test_stop_keeps_what_was_written(call, monkeypatch, written, saved):
