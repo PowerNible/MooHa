@@ -3,16 +3,18 @@ import json
 import shutil
 import subprocess
 import sys
+from zipfile import ZipFile
 
 import httpx
 import pytest
 
-from mooha import mcp, sandbox
+from mooha import lsp, mcp, rpc, sandbox
 from mooha.bench import Bench, allowed
 from mooha.core import Agent
 from mooha.tools import TOOLS
 
-IMAGE = "python:3.13-slim"
+IMAGE = sandbox.OWN_IMAGE
+PYTHON = f'"{sys.executable}"'
 
 @pytest.fixture
 def folder(tmp_path):
@@ -33,9 +35,14 @@ def bench(folder, tmp_path):
     bench.asked, bench.says_yes = [], True
     return bench
 
+@pytest.fixture(autouse=True)
+def no_old_servers():
+    yield
+    rpc.running.clear()  # they stop together with the loop of each test
+
 @pytest.fixture
 def run(bench):
-    return lambda name="read_file", **given: asyncio.run(bench.run({"name": name, "arguments": json.dumps(given)}))
+    return lambda name="read_file", /, **given: asyncio.run(bench.run({"name": name, "arguments": json.dumps(given)}))
 
 def test_read_and_list(run):
     assert run(path="a.txt") == ("line 1\néñü", "Read a.txt")
@@ -117,18 +124,21 @@ def test_notes_need_no_permission(run, bench):
 @pytest.mark.parametrize("rule, pattern, expected", [
     ("run pytest -q", "run pytest*", True), ("run pytest; rm -rf .", "run pytest*", False), ("run pytest $(rm a)", "run pytest*", False),
     ("run pytest\nrm a", "run pytest*", False), ("run a && b", "run a && b", True), ("run a && b", "run *", True), ("run rm a", "run pytest*", False),
+    ("unsandboxed a", "run *", False), ("unsandboxed a; b", "unsandboxed a*", False), ("unsandboxed a b", "unsandboxed a*", True),
     ("write app/[id]/a.js", "write app/[id]/a.js", True), ("write src/a.py", "write src/*", True), ("write b.py", "write src/*", False),
     ("fetch docs.python.org", "fetch *.python.org", True), ("fetch evil.com", "fetch *.python.org", False)])  # fmt: skip
 def test_rules(rule, pattern, expected):
     assert allowed(rule, [pattern]) == expected
 
-def test_commands(run, bench, monkeypatch):
+def test_commands(run, bench, folder, monkeypatch):
     assert run("run_command", command="echo hi && exit 3") == ("hi\n[Exit code 3]", "Ran echo hi && exit 3")
-    assert bench.asked == [("run echo hi && exit 3", "echo hi && exit 3")]
-    monkeypatch.setattr(sandbox, "SECONDS", 0.5)
-    assert run("run_command", command="echo start; sleep 60 & sleep 60")[0].startswith("start\n[Stopped")
+    assert bench.asked == [("unsandboxed echo hi && exit 3", "echo hi && exit 3")]
+    (folder / "slow.py").write_text("import subprocess, sys\nprint('start', flush=True)\nsubprocess.run([sys.executable, '-c', 'import time; time.sleep(60)'])")
+    (folder / "endless.py").write_text("while True: print('y')")
+    monkeypatch.setattr(sandbox, "SECONDS", 2)
+    assert run("run_command", command=f"{PYTHON} slow.py")[0].startswith("start\n[Stopped")
     monkeypatch.setattr(sandbox, "MAX_BYTES", 1000)
-    assert "[Stopped" in run("run_command", command="yes")[0]
+    assert "[Stopped" in run("run_command", command=f"{PYTHON} endless.py")[0]
 
 def test_long_results_are_saved(run, bench):
     bench.limit = 100
@@ -149,8 +159,35 @@ def test_sandbox(run, bench, folder, monkeypatch):
     monkeypatch.setattr(sandbox, "SECONDS", 2)
     assert "[Stopped" in run("run_command", command="sleep 60")[0]
     assert not subprocess.run(["docker", "ps", "-q", "--filter", f"volume={folder}"], capture_output=True).stdout
-    bench.agent.sandbox = "missing:1"
-    assert "docker pull missing:1" in run("run_command", command="ls")[0]
+    (folder / "b.py").write_text("def add(a: int, b: int) -> int:\n    return a + b\n")
+    (folder / "a.py").write_text("from b import add\n\nx: str = add(1, 2)\nadd(3, 4)\n")
+    changed = run("edit_file", path="a.py", old_text="add(3, 4)", new_text="add(3)")[0]
+    assert 'a.py:4: Argument missing for parameter "b"' in changed and "a.py:3" not in changed  # the error in line 3 was there before
+    rpc.running.clear()
+    assert "b.py:1: def add(" in run("look_up", path="a.py", line=1, name="add")[0]
+    assert not subprocess.run(["docker", "ps", "-q", "--filter", f"volume={folder}"], capture_output=True).stdout  # the servers stop with the loop
+
+def test_images_are_fetched_after_a_question(run, bench, monkeypatch):
+    calls, answers = [], {"image": ("Error response from daemon: No such image: x", 1), "pull": ("", 0), "build": ("", 0)}
+    async def docker(*args, stdin=None):
+        calls.append(args[0])
+        return answers[args[0]]
+    async def start(command, folder, image, **more):
+        return await real("echo hi", folder, "", **more)
+    real = sandbox.start
+    monkeypatch.setattr(sandbox, "docker", docker)
+    monkeypatch.setattr(sandbox, "start", start)
+    monkeypatch.setattr(sandbox, "ready", set())
+    bench.agent.sandbox, bench.agent.allow, bench.says_yes = "x", ["run *"], False
+    assert "said no" in run("run_command", command="ls")[0] and "already said no" in run("run_command", command="ls")[0]
+    bench.refused, bench.says_yes = set(), True
+    assert run("run_command", command="ls")[0] == run("run_command", command="ls")[0] == "hi\n[Exit code 0]"
+    assert calls == ["image", "image", "image", "pull"] and bench.asked == [("download x", "docker pull x")] * 2
+    bench.agent.sandbox = sandbox.OWN_IMAGE
+    run("run_command", command="ls")
+    assert calls[4:] == ["image", "build"] and "FROM python" in bench.asked[-1][1]
+    answers["image"], bench.agent.sandbox = ("Cannot connect to the Docker daemon", 1), "y"
+    assert "Cannot connect" in run("run_command", command="ls")[0] and len(bench.asked) == 3
 
 def test_fetch_asks_about_every_host(run, bench, monkeypatch):
     def respond(request):
@@ -188,7 +225,7 @@ for line in sys.stdin:
 
 def test_mcp(bench, tmp_path):
     (tmp_path / "server.py").write_text(SERVER, encoding="utf-8")
-    bench.agent.mcp = [f'"{sys.executable}" "{tmp_path / "server.py"}"', "does-not-exist"]
+    bench.agent.mcp = [f'{PYTHON} "{tmp_path / "server.py"}"', "does-not-exist"]
     names = lambda: [tool["function"]["name"] for tool in bench.describe()]  # noqa: E731
     async def talk():
         problems = await bench.connect()
@@ -201,6 +238,89 @@ def test_mcp(bench, tmp_path):
         assert bench.asked == [("use my_server__tool3", '{\n  "name": "x"\n}')]
         assert (await use("my_server__tool8"))[0].startswith("Error:")
         assert "stopped" in (await use("my_server__tool9"))[0]
-        assert not (await mcp.connect(bench.agent.mcp[0], bench.folder)).listener.done()  # started again
+        assert not (await rpc.connect(mcp.Server, bench.agent.mcp[0], bench.folder, "")).listener.done()  # started again
     asyncio.run(talk())
-    mcp.running.clear()
+
+def zipped(file, **parts):
+    with ZipFile(file, "w") as archive:
+        for name, content in parts.items():
+            archive.writestr(name.replace("__", "/") + ".xml", content)
+
+PDF = """%PDF-1.4
+1 0 obj <</Type /Catalog /Pages 2 0 R>> endobj
+2 0 obj <</Type /Pages /Kids [3 0 R] /Count 1>> endobj
+3 0 obj <</Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources <</Font <</F <</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>>>>>>> endobj
+4 0 obj <</Length 50>> stream
+BT /F 20 Tf 50 200 Td (TEXT) Tj ET
+endstream endobj
+trailer <</Root 1 0 R>>"""
+
+def test_documents(run, folder):
+    zipped(folder / "a.docx", word__document="<w:p><w:t>One &amp; two</w:t></w:p><w:tbl><w:tr><w:tc><w:p>a</w:p></w:tc><w:tc><w:p>b</w:p></w:tc></w:tr></w:tbl>"
+           "<w:p><w:delText>deleted</w:delText>end</w:p>", word__styles="style")  # fmt: skip
+    zipped(folder / "b.pptx", **{f"ppt__slides__slide{n}": f"<a:p><a:t>slide {n}</a:t></a:p>" for n in (10, 9, 1)})
+    zipped(folder / "c.odt", content="<text:h>Title</text:h><text:p>a<text:tab/>b</text:p>")
+    (folder / "d.pdf").write_text(PDF.replace("TEXT", "Invoice 42"))
+    (folder / "e.pdf").write_text(PDF.replace("TEXT", ""))
+    (folder / "f.docx").write_text("not a zip file")
+    texts = {"a.docx": "One & two\na\tb\t\nend", "b.pptx": "slide 1\n\nslide 9\n\nslide 10", "c.odt": "Title\na\tb", "d.pdf": "[Page 1]\nInvoice 42"}
+    assert {name: run(path=name)[0] for name in texts} == texts
+    assert "scanned" in run(path="e.pdf")[0] and "cannot be read" in run(path="f.docx")[0]
+    assert run("search_files", query="invoice")[0] == "d.pdf:2: Invoice 42"
+    assert "only be read" in run("write_file", path="d.pdf", content="x")[0]
+
+LANGUAGE_SERVER = r"""
+import json, re, sys
+def send(**message):
+    data = json.dumps(message).encode()
+    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n%s" % (len(data), data))
+    sys.stdout.buffer.flush()
+text, root, changes = "", "", []
+while head := sys.stdin.buffer.readline():
+    sys.stdin.buffer.readline()
+    ask = json.loads(sys.stdin.buffer.read(int(head.split()[1])))
+    params, method, result = ask.get("params"), ask.get("method"), None
+    if method == "initialize":
+        root = params["rootUri"]
+        send(id=9, method="workspace/configuration", params={"items": [{}, {}]})
+    elif method == "workspace/didChangeWatchedFiles":
+        changes = sorted((change["uri"].rpartition("/")[2], change["type"]) for change in params["changes"])
+    elif method == "textDocument/didOpen":
+        text = params["textDocument"]["text"]
+    elif method == "textDocument/didChange":
+        text = params["contentChanges"][0]["text"]
+    elif method == "textDocument/diagnostic":
+        found = [(n, word) for n, line in enumerate(text.splitlines()) for word in re.findall("bad[0-9]", line)]
+        result = {"items": [{"range": {"start": {"line": n}}, "severity": 1, "message": word} for n, word in found] + [{"severity": 2}]}
+    elif method == "textDocument/hover":
+        result = {"contents": {"value": json.dumps([params["position"], changes])}}
+    elif method == "textDocument/definition":
+        result = {"uri": root + "/caf%C3%A9.py", "range": {"start": {"line": 1}}}
+    elif method == "textDocument/references":
+        result = [{"uri": "file:///other/x.py", "range": {"start": {"line": 4}}}, {"uri": root + "/caf%C3%A9.py", "range": {"start": {"line": 0}}}]
+    if "id" in ask and method:
+        send(id=ask["id"], result=result)
+"""
+
+def test_language_server(bench, folder, tmp_path, monkeypatch):
+    (tmp_path / "language.py").write_text(LANGUAGE_SERVER)
+    monkeypatch.setitem(lsp.LANGUAGES, ".py", ("python", f'{PYTHON} "{tmp_path / "language.py"}"'))
+    monkeypatch.setitem(lsp.LANGUAGES, ".js", ("javascript", "does-not-exist"))
+    (folder / "a.py").write_text("x = 1\ny = '🐄'; name = 2\n", encoding="utf-8")
+    (folder / "café.py").write_text("name = 1\nbad1\n", encoding="utf-8")
+    async def use(name, /, **given):
+        return (await bench.run({"name": name, "arguments": json.dumps(given)}))[0]
+    async def talk():
+        found = await use("look_up", path="a.py", line=1, name="name")  # the wrong line, but close enough
+        assert json.loads(found.splitlines()[0]) == [{"line": 1, "character": 10}, [["a.py", 1], ["café.py", 1]]]
+        assert found.endswith("\nDefined:\ncafé.py:2: bad1\n\nUsed:\ncafé.py:1: name = 1\nfile:///other/x.py:5: ")
+        assert await use("edit_file", path="café.py", old_text="name = 1", new_text="ok") == "The file is saved."
+        assert (await use("edit_file", path="café.py", old_text="ok", new_text="bad2")).endswith("if they are real:\ncafé.py:1: bad2")
+        (folder / "a.py").unlink()
+        found = await use("look_up", path="café.py", line=1, name="bad2")
+        assert json.loads(found.splitlines()[0])[1] == [["a.py", 3]]
+        assert "does not contain" in await use("look_up", path="café.py", line=1, name="bad")
+        assert "no language server" in await use("look_up", path="a.txt", line=1, name="line")
+        assert "Not checked for errors: does-not-exist has stopped" in await use("write_file", path="a.js", content="x")
+    asyncio.run(talk())
+    assert "unsandboxed does-not-exist" in [rule for rule, _ in bench.asked]

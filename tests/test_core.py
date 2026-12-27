@@ -1,12 +1,13 @@
 import asyncio
 import json
+import sys
 from contextlib import nullcontext
 
 import httpx
 import pytest
 
 from mooha import Problem, core, model
-from mooha.core import Agent, load_chat, load_title, messages_for, reply, save_chat, user_entry
+from mooha.core import Agent, load_chat, load_title, messages_for, prepare_home, reply, save_chat, user_entry
 from mooha.model import BrokenCall, list_models, new_call
 from mooha.tools import TOOLS
 
@@ -79,7 +80,8 @@ def test_plan_must_be_finished(ask, tmp_path):
 
 def test_changes_are_checked(ask, tmp_path):
     write = [use("write_file", path="a.txt", content=text) for text in ("wrong", "right")]
-    settings = {"folder": str(tmp_path), "allow": ["write *"], "sandbox": "", "check": "grep right a.txt || (echo not found && exit 1)"}
+    check = f'"{sys.executable}" -c "import sys; sys.exit(open(\'a.txt\').read() != \'right\' and \'not found\')"'
+    settings = {"folder": str(tmp_path), "allow": ["write *", "unsandboxed *"], "sandbox": "", "check": check}
     chat = [user_entry("write")]
     seen = ask(chat, [[write[0]], ["Done."], [write[1]], ["There."]], **settings)
     assert chat[1]["steps"] == ["Wrote a.txt", "The check found errors", "Wrote a.txt", "The check passed"]
@@ -161,3 +163,8 @@ def test_files_survive_saving(tmp_path):
     agent = Agent("Zoë 🐄", "m", 'Line 1\n\t"éñü" \\ \x01', ["read_file"], 3, 1e-07, True, "C:\\cow", allow=["run ls *", "write ü"])
     agent.save(tmp_path / "a.toml")
     assert Agent.load(tmp_path / "a.toml") == agent
+
+def test_the_first_agent(tmp_path):
+    assert Agent.load(prepare_home(tmp_path / "home") / "agents/assistant.toml").name == "Assistant"
+    (tmp_path / "home/agents/assistant.toml").unlink()
+    assert not list((prepare_home(tmp_path / "home") / "agents").iterdir())  # it does not come back when the user has deleted it

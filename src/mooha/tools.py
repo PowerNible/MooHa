@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from mooha import Problem, require, sandbox
+from mooha import Problem, documents, require, sandbox
 
 MAX_ENTRIES = 200
 MAX_BYTES = 10_000_000
@@ -53,6 +53,10 @@ def decode(data: bytes) -> tuple[str, str]:
     except UnicodeDecodeError:
         return data.decode("cp1252", errors="replace"), "cp1252"  # common in older Windows files
 
+def read(file: Path) -> str:
+    """The text in a file, which can also be a document such as a PDF."""
+    return documents.text_in(file, file.stat().st_mtime_ns) if file.suffix.lower() in documents.KINDS else decode(load(file))[0]
+
 @tool("Looked in {path}", path=FOLDER)
 def list_files(bench, path="."):
     """List the files and subfolders in a folder."""
@@ -64,10 +68,10 @@ def list_files(bench, path="."):
 
 @tool("Read {path}", path=FILE, start_line={"type": "integer", "description": "The first line to read", "default": 1})
 def read_file(bench, path, start_line=1):
-    """Read a text file, one part at a time."""
+    """Read a file, one part at a time. Works for text, PDF, Word, PowerPoint and OpenDocument."""
     file, limit = bench.resolve(path), bench.limit
     require(file.is_file(), "The file does not exist. Use list_files to see what there is.")
-    lines = decode(load(file))[0].splitlines()
+    lines = read(file).splitlines()
     first = end = max(start_line, 1) - 1
     require(first < max(len(lines), 1), f"The file only has {len(lines)} lines.")
     shown, length = [], 0
@@ -93,15 +97,15 @@ def files_in(folder: str | Path, shown: str = ""):
 
 @tool("Searched for {query}", query=text("The exact text to look for"), path=FOLDER)
 def search_files(bench, query, path="."):
-    """Search the names and contents of files, including subfolders. Upper and lower case do not matter."""
+    """Search the names and contents of files and documents, including subfolders. Upper and lower case do not matter."""
     start, wanted, found = bench.resolve(path), query.lower(), []
     require(start.exists() and wanted, "Give a text to search for, and a file or folder that exists.")
     shown = Path(path).as_posix()
     for file, name in [(start, shown)] if start.is_file() else files_in(start, "" if shown == "." else f"{shown}/"):
         found += [name] if wanted in name.lower() else []
         try:
-            data = load(file)
-        except OSError:
+            data = read(Path(file)).encode() if Path(file).suffix.lower() in documents.KINDS else load(file)
+        except (OSError, Problem):
             continue
         # The quick comparison of bytes rules out almost all files before they are decoded.
         if b"\0" not in data and (not wanted.isascii() or wanted.encode() in data.lower()):
@@ -156,8 +160,9 @@ async def edit_file(bench, path, old_text, new_text):
 @tool("Ran {command}", True, command=text("The command, for example python -m pytest"))
 async def run_command(bench, command):
     """Run a command in the folder, for example to test code. It cannot take input."""
-    await bench.ask(f"run {command}", command)
-    output, code = await sandbox.run(command, bench.folder, bench.agent.sandbox)
+    if bench.agent.sandbox:
+        await bench.ask(f"run {command}", command)
+    output, code = await sandbox.run(command, bench.folder, await bench.place(command))
     return f"{output}\n[{'Stopped, because it took too long or wrote too much' if code is None else f'Exit code {code}'}]"
 
 @tool("Fetched {url}", True, url=text("The full address, starting with https://"))

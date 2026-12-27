@@ -17,7 +17,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from mooha import Problem, require
-from mooha.core import Agent, load_chat, load_title, reply, save_chat, user_entry
+from mooha.core import Agent, load_chat, load_title, prepare_home, reply, save_chat, user_entry
 from mooha.model import list_models
 from mooha.tools import TOOLS
 
@@ -169,4 +169,5 @@ app = Starlette(False, [Route("/api/{action}", api, methods=["POST"]), Route("/"
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 
 if __name__ == "__main__":
+    prepare_home(HOME)
     uvicorn.run(app, host="127.0.0.1", port=8000, **OPTIONS)

@@ -1,8 +1,6 @@
 import asyncio
 import json
 import os
-import sys
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -11,11 +9,10 @@ from starlette.testclient import TestClient
 from mooha import Problem, core
 from mooha.core import Agent
 from mooha.gui import server
+from mooha.gui.app import open_socket
 from mooha.model import new_call
 from mooha.tools import TOOLS
 
-sys.modules.setdefault("webview", SimpleNamespace())  # the tests open no window
-from mooha.gui.app import open_socket, use_folder  # noqa: E402
 
 SETTINGS = {"name": "Zoë", "model": "m1", "system_prompt": "Hi", "temperature": 0.2}
 
@@ -133,13 +130,6 @@ def test_other_sites_are_kept_out(call):
     assert call.client.get("/app.js").headers["content-type"].startswith("text/javascript")
     assert call("get_all")["chats"] == []
 
-def test_desktop_app(tmp_path, monkeypatch):
-    monkeypatch.setattr(server, "HOME", None)
-    (tmp_path / "start").mkdir()
-    (tmp_path / "start/a.toml").write_text("start")
-    use_folder(tmp_path / "home", tmp_path / "start")
-    (tmp_path / "home/agents/a.toml").write_text("changed", encoding="utf-8")
-    use_folder(tmp_path / "home", tmp_path / "start")  # the starter agent is only added once
-    assert (server.HOME / "agents/a.toml").read_text(encoding="utf-8") == "changed"
+def test_the_port_may_be_taken():
     with open_socket() as first, open_socket() as second:
         assert first.getsockname()[1] != second.getsockname()[1]

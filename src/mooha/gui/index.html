@@ -36,11 +36,12 @@
     <div class="group"><label>Folder <input name="folder" autocomplete="off" spellcheck="false" placeholder="None"><button id="pick-folder" class="plain" type="button">Choose</button></label>
       <label>Can change files and run commands <input name="can_change" type="checkbox" role="switch"></label></div>
     <p class="caption">The agent only reaches the folder and its subfolders, and commands run in a sandbox without network. It asks you before it changes a file, runs a command or fetches a web page.</p>
+    <p id="exposed" class="caption error">The sandbox is turned off under Advanced. Commands, language servers and MCP servers can then reach everything on this computer.</p>
     <details class="group"><summary>Advanced</summary>
       <label class="stack">Allow without asking <textarea name="allow" rows="3" spellcheck="false" placeholder="run python -m pytest*&#10;write src/*&#10;fetch docs.python.org"></textarea></label>
       <label>Check after changes <input name="check" autocomplete="off" spellcheck="false" placeholder="For example python -m pytest"></label>
-      <label>Sandbox <input name="sandbox" autocomplete="off" spellcheck="false" placeholder="None, run directly on the computer"></label>
-      <label class="stack">MCP servers <textarea name="mcp" rows="2" spellcheck="false" placeholder="uvx mcp-server-git"></textarea></label>
+      <label>Sandbox <input name="sandbox" autocomplete="off" spellcheck="false" placeholder="Off, everything runs directly on the computer"></label>
+      <label class="stack">MCP servers <textarea name="mcp" rows="2" spellcheck="false" placeholder="uvx mcp-server-time"></textarea></label>
       <label>Model server <input name="server" autocomplete="off" spellcheck="false"></label>
       <label>Context in tokens <input name="context" type="number" min="2048"></label>
       <label>Maximum steps <input name="max_steps" type="number" min="1" max="1000"></label></details>

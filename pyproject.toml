@@ -1,11 +1,15 @@
 [project]
 name = "mooha"
-version = "0.2.0"
+dynamic = ["version"]
 requires-python = ">=3.11"
-dependencies = ["httpx", "starlette", "uvicorn"]
+dependencies = ["httpx", "pypdfium2>=5", "starlette", "uvicorn"]
+[project.scripts]
+mooha = "mooha.__main__:main"
 [project.optional-dependencies]
 dev = ["pytest"]
-app = ["pywebview>=5", "pyinstaller>=6"]
+app = ["pywebview>=5; sys_platform != 'linux'", "pyinstaller>=6", "pillow"]
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+[tool.hatch.version]
+path = "src/mooha/__init__.py"

@@ -10,17 +10,19 @@ from inspect import iscoroutinefunction
 from pathlib import Path
 from time import monotonic
 
-from mooha import Problem, mcp, require, sandbox
+from mooha import Problem, lsp, mcp, require, rpc, sandbox
+from mooha.documents import KINDS
 from mooha.model import parse
 from mooha.tools import TOOLS, Tool, decode, load, text
 
 NOTES = ".mooha"  # paths that start like this lead to the chat's own folder instead of the agent's
+OUTSIDE = "unsandboxed "  # starts everything that runs directly on the computer although it comes from an agent or an MCP server
 FEW = 5  # this many tools from MCP servers are always sent. If there are more, the model has to look them up.
 
 def allowed(rule: str, allow: list[str]) -> bool:
     """Whether anything in the list allows the rule. A * means anything, but does not allow several commands at once."""
     kind = rule.partition(" ")[0]
-    combined = kind == "run" and re.search(r"[;&|<>`$()%\n\r]", rule)
+    combined = kind in ("run", "unsandboxed") and re.search(r"[;&|<>`$()%\n\r]", rule)
     return any(pattern in (rule, f"{kind} *") or not combined and fnmatchcase(rule, pattern) for pattern in allow)
 
 def read_arguments(tool: Tool, written: str) -> dict:
@@ -55,14 +57,19 @@ class Bench:
         self.limit = min(agent.context * 3 // 4, 30_000)  # characters in one tool result, so at most a quarter of the context
         self.tools = {name: TOOLS[name] for name in agent.tools if agent.folder and name in TOOLS}
         self.hidden: set[str] = set()
-        self.changed, self.failure, self.waited = False, "", 0.0
+        self.changed, self.failure, self.waited, self.refused = False, "", 0.0, set()
 
     async def connect(self) -> list[str]:
         """Add the tools from the agent's MCP servers. Returns a line about each server that could not be started."""
         if not self.tools or not self.agent.mcp:
             return []
-        servers = await asyncio.gather(*(mcp.connect(command, self.folder) for command in self.agent.mcp), return_exceptions=True)
-        extra = {name: tool for server in servers if isinstance(server, mcp.Server) for name, tool in server.tools_for_agent()}
+        extra, failed = {}, []
+        for command in self.agent.mcp:
+            try:
+                image = "" if command.startswith(OUTSIDE) else await self.place()
+                extra |= (await rpc.connect(mcp.Server, command.removeprefix(OUTSIDE), self.folder, image)).tools_for_agent()
+            except Problem as error:
+                failed.append(f"Could not start {command}: {error}")
         if len(extra) > FEW:
             self.hidden = set(extra)
             about = f"Look up more tools before you use them. These exist: {', '.join(extra)}"
@@ -70,8 +77,7 @@ class Bench:
             wanted = {"type": "object", "properties": {"query": query}, "required": ["query"]}
             self.tools["find_tools"] = Tool(find_tools, "Looked for tools: {query}", wanted, about)
         self.tools |= extra
-        failed = [(command, server) for command, server in zip(self.agent.mcp, servers) if isinstance(server, BaseException)]
-        return [f"Could not start {command}: {error}" for command, error in failed]
+        return failed
 
     def describe(self) -> list[dict]:
         """The tools in the form that the model server wants, except those the model has to look up first."""
@@ -91,18 +97,29 @@ class Bench:
         return target
 
     async def ask(self, rule: str, detail: str) -> None:
-        """Continue only if the agent may do this. If its list does not say so, the user decides."""
+        """Continue only if the agent may do this. If its list does not say so, the user decides. The same question is not asked twice."""
         if allowed(rule, self.agent.allow):
             return
+        require((rule, detail) not in self.refused, "The user has already said no to this.")
         began = monotonic()
         answer = await self.confirm(rule, detail)
         self.waited += monotonic() - began
         self.log("approval", began, rule=rule, allowed=answer)
+        self.refused |= set() if answer else {(rule, detail)}
         require(answer, "The user said no. Do not try again, but ask what to do instead.")
+
+    async def place(self, command: str = "") -> str:
+        """The image that a command runs in. Without one it runs directly on the computer, and then the user has to allow it."""
+        if self.agent.sandbox:
+            await sandbox.prepare(self.agent.sandbox, self.ask)
+        elif command:
+            await self.ask(OUTSIDE + command, command)
+        return self.agent.sandbox
 
     async def write(self, path: str, change: Callable[[str], str]) -> str:
         """Change a text file. The encoding is kept, and the user sees the difference first."""
         file = self.resolve(path)
+        require(file.suffix.lower() not in KINDS, "Documents can only be read. Write a text file instead, for example with .md at the end.")
         before = load(file) if file.exists() else b""
         old, encoding = decode(before)
         new = change(old)
@@ -117,7 +134,7 @@ class Bench:
             self.changed = True
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(data)
-        return "The file is saved."
+        return "The file is saved." + ("" if file.is_relative_to(self.state) else await lsp.new_errors(self, name.as_posix(), old, new))
 
     async def run(self, call: dict) -> tuple[str, str]:
         """Run a tool call. Returns the result for the model and a short line to show in the chat. A mistake becomes a result, not a crash."""
@@ -157,7 +174,7 @@ class Bench:
             return ""
         self.changed, began = False, monotonic()
         try:
-            output, code = await sandbox.run(self.agent.check, self.folder, self.agent.sandbox)
+            output, code = await sandbox.run(self.agent.check, self.folder, await self.place(self.agent.check))
         except Problem as error:
             return f"The check could not run: {error}"
         self.failure = f"The check {self.agent.check} found errors. Fix them:\n{self.shorten(output)}" if code != 0 else ""

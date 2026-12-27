@@ -6,7 +6,6 @@ build/
 dist/
 *.gguf
 *.safetensors
-# Chats and your own agents stay on your computer. Only the starter agent comes with the repository.
+# Chats and agents stay on your computer.
 /chats/
-agents/*
-!agents/assistant.toml
+/agents/

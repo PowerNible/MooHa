@@ -1,6 +1,7 @@
 """The core: the agents and the chat. Knows nothing about the window."""
 import asyncio
 import json
+import os
 import tomllib
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache
@@ -11,9 +12,12 @@ from time import monotonic
 from mooha import Problem
 from mooha.bench import NOTES, Bench
 from mooha.model import OLLAMA, BrokenCall, calls_in_text, stream
+from mooha.sandbox import OWN_IMAGE
 from mooha.tools import TOOLS
 
 USER = "user"
+# Where agents and chats are saved, no matter which folder the program is started from.
+HOME = Path(os.environ.get("MOOHA_HOME") or Path(os.environ.get("APPDATA") or Path.home() / ".local" / "share") / "MooHa")
 IN_GROUP = """\n\nSeveral participants share this chat. Messages from the others start with their name in square brackets. \
 You are {}. Answer only for yourself and do not start with your own name."""
 WITH_FOLDER = """\n\nYou work in the folder {} with your tools. Read what you need before you answer, and never guess what a file \
@@ -42,9 +46,9 @@ class Agent:
     server: str = OLLAMA
     context: int = 8192  # how many tokens the model can see at once
     allow: list[str] = field(default_factory=list)  # what may be done without asking, for example "run python -m pytest*"
-    sandbox: str = "python:3.13-slim"  # the Docker image that commands run in. Empty means directly on the computer.
+    sandbox: str = OWN_IMAGE  # the Docker image that commands run in. Empty means directly on the computer.
     check: str = ""  # the command that runs when the agent has changed files
-    mcp: list[str] = field(default_factory=list)  # commands that start MCP servers
+    mcp: list[str] = field(default_factory=list)  # commands that start MCP servers, in the sandbox unless they begin with "unsandboxed"
 
     @classmethod
     def load(cls, path: Path) -> "Agent":
@@ -152,6 +156,13 @@ class Agent:
         messages[1:] = [{"role": "user", "content": summary + bench.memory()}]
         bench.log("summary", began, text=text)
         return summary
+
+def prepare_home(home: Path) -> Path:
+    """The first time MooHa runs, there is one agent to start from."""
+    if not (home / "agents").exists():
+        (home / "agents").mkdir(parents=True)
+        Agent("Assistant", "qwen3.5:9b", "You are a helpful assistant. Keep your answers short.", []).save(home / "agents/assistant.toml")
+    return home
 
 def user_entry(text: str) -> dict:  # a chat is a list of these entries, where author is USER or the agent's id
     return {"author": USER, "name": "User", "text": text, "steps": []}

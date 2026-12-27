@@ -238,6 +238,7 @@ function fill(values) {
     if (fields[key]?.type === "checkbox") fields[key].checked = values[key];
     else if (fields[key]) fields[key].value = [values[key]].flat().join("\n");  // a list is shown with one value per line
   }
+  $("exposed").hidden = Boolean(fields.sandbox.value.trim());
   $("shown").textContent = Number(fields.temperature.value).toLocaleString("en", { minimumFractionDigits: 1 });
 }
 function openSettings(agent) {
@@ -270,7 +271,7 @@ fields.template.onchange = () => {
   const [system_prompt, temperature] = TEMPLATES[fields.template.value] ?? [];
   if (system_prompt) fill({ system_prompt, temperature, name: fields.name.value || fields.template.value });
 };
-fields.temperature.oninput = () => fill({});
+fields.temperature.oninput = fields.sandbox.oninput = () => fill({});
 $("pick-folder").onclick = () => attempt(async () => fill({ folder: await window.pywebview.api.pick_folder() ?? fields.folder.value }),
   () => showProblem("Could not open the folder picker. Type the path instead."));
 $("settings").onsubmit = event => {

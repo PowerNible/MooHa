@@ -1,5 +1,5 @@
+"""Chat with an agent in the terminal."""
 import asyncio
-import sys
 from pathlib import Path
 
 from mooha import Problem
@@ -8,10 +8,8 @@ from mooha.core import Agent, reply, user_entry
 def show(event: dict) -> None:
     print(event.get("text") or f"\n[{event['step']}]\n", end="", flush=True)
 
-def main():
-    """Chat with an agent in the terminal."""
-    path = Path(sys.argv[1] if len(sys.argv) > 1 else "agents/assistant.toml")
-    agent, chat, state = Agent.load(path), [], Path("chats") / f"terminal-{path.stem}"
+def main(agent: Agent, id: str, home: Path) -> None:
+    chat = []
     async def confirm(rule: str, detail: str) -> bool:
         choice = input(f"\n{detail}\n\nAllow: {rule}? [y]es, [n]o, [a]lways: ").strip().lower()[:1]
         agent.allow += [rule] if choice == "a" else []  # applies until the program ends
@@ -24,11 +22,8 @@ def main():
             chat.append(user_entry(text))
             print("AI: ", end="", flush=True)
             try:
-                entry = runner.run(reply(chat, path.stem, agent, state, show, confirm))
+                entry = runner.run(reply(chat, id, agent, home / "chats" / f"terminal-{id}", show, confirm))
                 chat += [entry] if entry else []
                 print()
             except Problem as error:
                 print(f"\n{error}")
-
-if __name__ == "__main__":
-    main()
