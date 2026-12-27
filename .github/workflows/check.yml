@@ -3,6 +3,7 @@ name: Check
 on: [push, pull_request]
 permissions:
   contents: read
+concurrency: {group: "${{ github.ref }}", cancel-in-progress: true}
 jobs:
   test:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.fork

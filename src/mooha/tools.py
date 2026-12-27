@@ -104,7 +104,7 @@ def search_files(bench, query, path="."):
     for file, name in [(start, shown)] if start.is_file() else files_in(start, "" if shown == "." else f"{shown}/"):
         found += [name] if wanted in name.lower() else []
         try:
-            data = read(Path(file)).encode() if Path(file).suffix.lower() in documents.KINDS else load(file)
+            data = read(Path(file)).encode() if os.path.splitext(file)[1].lower() in documents.KINDS else load(file)
         except (OSError, Problem):
             continue
         # The quick comparison of bytes rules out almost all files before they are decoded.

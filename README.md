@@ -4,28 +4,38 @@ Run AI agents on your own computer. Give each agent a role and a model, and let 
 ![MooHa start screen](docs/screenshot.png)
 - **Local models** through [Ollama](https://ollama.com/download), so your chats stay on your computer.
 - **Several agents in one chat.** They answer in the order you pick them, and each one sees what the others wrote.
-- **Agents that work in a folder you choose.** They read and search files, and if you allow it, they edit code, run commands in a sandbox and fetch web pages.
+- **Agents that work in a folder you choose.** They read and search code, text, PDF, Word, PowerPoint and OpenDocument files. If you allow it, they edit code, run commands in a sandbox and fetch web pages.
+- **At home in your code editor.** Use your agents in Zed, JetBrains, Neovim or VS Code. They see type errors right after each change and look up where a name is defined and used.
 - **You decide.** An agent asks before it changes anything, and shows the difference first.
 - **Nothing goes to the cloud.** MooHa refuses model servers on the internet and Ollama's cloud models, and never contacts anything on its own.
 - **Replies appear as they are written.** If you stop one, what was written so far is kept.
-- **Saved chats** in the sidebar, as a **desktop app, web interface or terminal chat**.
+- **Saved chats** in the sidebar, as a **desktop app, web interface or terminal chat** on Windows, macOS and Linux.
 
 ## Getting started
-You need Python 3.11 or later, and Ollama running with at least one model. The starter agent uses `ollama pull qwen3.5:9b` (7.6 GB). On a smaller machine, pull a smaller model and select it in the agent's settings.
+1. Install [Ollama](https://ollama.com/download) and get a model. The starter agent uses `ollama pull qwen3.5:9b` (7.6 GB). On a smaller machine, pull a smaller model and select it in the agent's settings.
+2. Install MooHa with [uv](https://docs.astral.sh/uv/getting-started/installation/), which also gets Python if you need it. Then start it with `mooha`.
 ```
-git clone https://github.com/PowerNible/MooHa.git
-cd MooHa
-python -m venv .venv
-.venv/bin/python -m pip install -e .
-.venv/bin/python -m mooha.gui.server
+uv tool install git+https://github.com/PowerNible/MooHa
+mooha
 ```
-- **On Windows,** write `py` instead of `python` and `.venv\Scripts\python` instead of `.venv/bin/python`. Then open http://localhost:8000. To chat in the terminal, run `mooha.cli` instead of `mooha.gui.server`; those chats are not saved.
-- **Windows app:** `powershell -ExecutionPolicy Bypass -File install.ps1` builds `MooHa.exe` and adds shortcuts. Run it again to update. Agents and chats are kept in `%APPDATA%\MooHa`. To uninstall, delete that folder, `%LOCALAPPDATA%\Programs\MooHa` and the two shortcuts.
+3. If agents should run commands, install [Docker](https://docs.docker.com/get-started/get-docker/). MooHa asks before it builds the sandbox the first time, which takes a few minutes and about 2 GB.
+
+- **Ready-made programs** for Windows, macOS (Apple silicon) and Linux are under [Releases](https://github.com/PowerNible/MooHa/releases). They are not signed, so Windows and macOS warn the first time you open them.
+- **Update** with `uv tool upgrade mooha`. Agents and chats are kept in `%APPDATA%\MooHa` on Windows and `~/.local/share/MooHa` on other systems, or in the folder `MOOHA_HOME` points to.
+- **In the terminal:** `mooha chat` talks to the starter agent, and `mooha chat agent-coder` to the one in `agents/agent-coder.toml`. These chats are not saved.
+
+## In your code editor
+MooHa speaks the [Agent Client Protocol](https://agentclientprotocol.com/get-started/clients). In Zed, add this to the settings. Other editors need the same command and arguments.
+```json
+{"agent_servers": {"MooHa": {"type": "custom", "command": "mooha", "args": ["acp", "assistant"]}}}
+```
+The agent works in the folder that is open, and the editor shows its questions. `assistant` is the name of the agent's file. An agent that has no folder in its own settings gets all tools here, but still asks before it changes anything. The chats also appear in the MooHa window.
 
 ## Using agents
-Click **New agent** to add one, or **⋯** to change one. Each agent is a `.toml` file in `agents/`, see [`assistant.toml`](agents/assistant.toml), and each chat a `.json` file in `chats/`. Git ignores both, except the starter agent.
-- **Reading files:** choose a folder in the agent's settings. It can then read the text files there, including subfolders and hidden files, but not PDF or Word. Everything it does is shown above its reply. The model must support tools, as `qwen3.5` does. Other agents see the reply, not the files.
-- **Changing files and running commands:** turn on **Can change files and run commands**. Commands run in [Docker](https://docs.docker.com/get-started/get-docker/), where they only reach the folder, have no network and cannot change `.git`. Run `docker pull python:3.13-slim` first, or enter an image with the tools your project needs. If you leave **Sandbox** empty, commands run directly on your computer, with access to everything you have access to.
+Click **New agent** to add one, or **⋯** to change one. Each agent is a `.toml` file in `agents/`, and each chat a `.json` file in `chats/`.
+- **Reading files:** choose a folder in the agent's settings. It can then read the files there, including subfolders and hidden files. PDF files that are scanned images have no text to read. Everything it does is shown above its reply. The model must support tools, as `qwen3.5` does. Other agents see the reply, not the files.
+- **Changing files and running commands:** turn on **Can change files and run commands**. Commands run in Docker, where they only reach the folder, have no network and cannot change `.git`. The sandbox has Python, Node.js, Git and a compiler. If your project needs more, enter another image under **Advanced**.
+- **Errors in the code:** after each change, a language server in the sandbox tells the agent which new errors it caused. This works for Python, JavaScript and TypeScript, and for Go, Rust, C and C++ if your image has `gopls`, `rust-analyzer` or `clangd`. Agents made before version 0.3 can also look up names after you turn **Can change files and run commands** off and on.
 - **Long chats:** Ollama often uses a short context window. Set `OLLAMA_CONTEXT_LENGTH`, for example to `16384`, restart Ollama and enter the same number in the agent's settings. This uses more memory. When the window is almost full, MooHa clears old results and then summarizes the chat.
 - **Plans and notes:** agents write a plan for larger tasks, tick off one step at a time and are reminded if they stop too early. The plan, their notes and long results are saved with the chat, so they can continue after a restart.
 - **Finding out what went wrong:** click **Log** to see what the model was sent, what it answered, what each tool did and how long it took.
@@ -33,11 +43,23 @@ Click **New agent** to add one, or **⋯** to change one. Each agent is a `.toml
 Under **Advanced** in the agent's settings:
 | Setting | What it does |
 |---|---|
-| Allow without asking | One rule per line: `run python -m pytest*`, `write src/*`, `fetch docs.python.org` or `use server__tool`. `*` means anything. Commands that combine several, for example with `;` or `&&`, only match the exact same text or `run *`. |
+| Allow without asking | One rule per line: `run python -m pytest*`, `write src/*`, `fetch docs.python.org`, `use server__tool` or `download image`. `*` means anything. Commands that combine several, for example with `;` or `&&`, only match the exact same text or `run *`. |
+| Sandbox | The Docker image for commands, language servers and MCP servers. If you leave it empty, everything runs directly on your computer and reaches what you reach. Commands then need rules that start with `unsandboxed` instead of `run`, so what you allowed in the sandbox is not allowed outside it. |
 | Check after changes | A command, such as `python -m pytest`, that runs after each change. The agent gets the errors and has to fix them. |
-| MCP servers | One command per line that starts a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio. The servers run outside the sandbox, so only add ones you trust. With more than five tools, the agent looks up the ones it needs instead of getting them all. |
+| MCP servers | One command per line that starts a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio, such as `uvx mcp-server-time` or `npx -y some-server`. The servers run in the sandbox, where the folder is called `/work`. Unlike commands, they have network access and could send files from the folder, so only add ones you trust. Begin the line with `unsandboxed` if a server has to reach the rest of your computer. With more than five tools, the agent looks up the ones it needs instead of getting them all. |
 | Model server | Any server with an OpenAI-compatible API on your computer or local network, such as LM Studio, llama.cpp or vLLM. If it needs a key, set `MOOHA_API_KEY` before you start MooHa. |
 | Maximum steps | How many times the model may be called for one reply. |
 
 ## Development
-`core.py` runs the agents and keeps the chats, on top of `model.py` (the model server), `bench.py` (permissions, notes and the log), `tools.py` (what agents can do), `sandbox.py` and `mcp.py`. `cli.py` and `gui/` build on them, never the other way around. A new tool is a function in `tools.py` with `@tool`; if it changes anything, it must call `bench.ask` first. The server only accepts connections from your own computer. Test with `pip install -e ".[dev]"` and `python -m pytest`. Ideas: test tasks for comparing agents and models, and a ready-made `.exe`.
+```
+git clone https://github.com/PowerNible/MooHa.git
+cd MooHa
+python -m venv .venv
+.venv/bin/python -m pip install -e ".[dev]"
+.venv/bin/python -m pytest
+```
+- **On Windows,** write `py` instead of `python` and `.venv\Scripts\python` instead of `.venv/bin/python`. `powershell -ExecutionPolicy Bypass -File install.ps1` builds `MooHa.exe` from the code and adds shortcuts.
+- **Try your changes** with `.venv/bin/python -m mooha.gui.server` and http://localhost:8000. It keeps agents and chats in the current folder. The server only accepts connections from your own computer.
+- **How it fits together:** `core.py` runs the agents and keeps the chats, on top of `model.py` (the model server), `bench.py` (permissions, notes and the log) and `tools.py` (what agents can do). `mcp.py`, `lsp.py` and `acp.py` talk to other programs through `rpc.py`, and `sandbox.py` starts them. `cli.py` and `gui/` build on the rest, never the other way around.
+- **A new tool** is a function with `@tool`. If it changes anything, it must call `bench.ask` first. A new language is one line in `lsp.py`.
+- **Every push** is tested on Windows, macOS and Linux. To publish a version, change it in `src/mooha/__init__.py` and push a tag such as `v0.3.0`. The programs are then built, checked and added to a release.

@@ -271,6 +271,7 @@ def test_documents(run, folder):
 
 LANGUAGE_SERVER = r"""
 import json, re, sys
+from urllib.parse import unquote
 def send(**message):
     data = json.dumps(message).encode()
     sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n%s" % (len(data), data))
@@ -284,7 +285,7 @@ while head := sys.stdin.buffer.readline():
         root = params["rootUri"]
         send(id=9, method="workspace/configuration", params={"items": [{}, {}]})
     elif method == "workspace/didChangeWatchedFiles":
-        changes = sorted((change["uri"].rpartition("/")[2], change["type"]) for change in params["changes"])
+        changes = sorted((unquote(change["uri"].rpartition("/")[2]), change["type"]) for change in params["changes"])
     elif method == "textDocument/didOpen":
         text = params["textDocument"]["text"]
     elif method == "textDocument/didChange":

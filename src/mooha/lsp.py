@@ -5,9 +5,9 @@ import os
 import re
 from contextlib import suppress
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
-from mooha import Problem, require, rpc
+from mooha import require, rpc
 from mooha.tools import FILE, MAX_ENTRIES, files_in, read, text, tool
 
 PYTHON, SCRIPT = "pyright-langserver --stdio", "tsc --lsp --stdio"
@@ -41,8 +41,8 @@ class Server(rpc.Connection):
 
     def refresh(self) -> None:
         """Tell the server which files have changed since the last time, whoever changed them."""
-        now = {name: os.stat(path).st_mtime_ns for path, name in files_in(self.folder) if Path(name).suffix in LANGUAGES}
-        changes = [{"uri": f"{self.root}/{name}", "type": 1 if name not in self.known else 2 if name in now else 3}
+        now = {name: os.stat(path).st_mtime_ns for path, name in files_in(self.folder) if os.path.splitext(name)[1] in LANGUAGES}
+        changes = [{"uri": f"{self.root}/{quote(name)}", "type": 1 if name not in self.known else 2 if name in now else 3}
                    for name in {name for name, _ in now.items() ^ self.known.items()}]  # fmt: skip
         self.known = now
         self.send(method="workspace/didChangeWatchedFiles", params={"changes": changes})
@@ -61,7 +61,7 @@ class Document:
         language, command = LANGUAGES.get(Path(self.name).suffix, ("", ""))
         require(command, "There is no language server for this kind of file. Use search_files instead.")
         self.server = await rpc.connect(Server, command, self.bench.folder, await self.bench.place(command))
-        self.about = {"uri": f"{self.server.root}/{self.name}"}
+        self.about = {"uri": f"{self.server.root}/{quote(self.name)}"}
         self.server.refresh()
         self.server.send(method="textDocument/didOpen", params={"textDocument": self.about | {"languageId": language, "version": 1, "text": self.text}})
         return self
@@ -82,7 +82,7 @@ async def new_errors(bench, path: str, old: str, new: str) -> str:
             before = {error["message"] for error in await document.errors()}
             document.server.send(method="textDocument/didChange", params={"textDocument": document.about | {"version": 2}, "contentChanges": [{"text": new}]})
             errors = [error for error in await document.errors() if error["message"] not in before]
-    except Problem as error:
+    except Exception as error:  # the file is already saved, so this must not look like a failure
         return f"\n[Not checked for errors: {error}]"
     lines = [f"{path}:{error['range']['start']['line'] + 1}: {' '.join(error['message'].split())}" for error in errors[:20]]
     return "\n".join(["\nThe change causes these errors. Fix them if they are real:", *lines]) if lines else ""
