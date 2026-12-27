@@ -55,10 +55,15 @@ label { display: flex; align-items: center; justify-content: space-between; gap:
 label > :is(input:not([role]), select) { flex: 1; text-align: right; text-align-last: right; padding: 6px; accent-color: var(--accent); }
 option { background: var(--card); color: var(--text); } .stack { display: grid; justify-content: stretch; gap: 6px; }
 .stack textarea { padding: 0; border-radius: 4px; resize: vertical; }
-[role=switch] { appearance: none; width: 46px; height: 28px; margin: 0; border-radius: 14px; background: var(--muted); }
+[role=switch] { appearance: none; flex: none; width: 46px; height: 28px; margin: 0; border-radius: 14px; background: var(--muted); }
 [role=switch]::after { content: ""; display: block; margin: 2px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: translate .2s; }
 [role=switch]:checked { background: var(--green); } [role=switch]:checked::after { translate: 18px; }
 #settings .caption { padding: 0 14px; margin-top: -8px; }
+.steps li { white-space: pre-line; } .ask { border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+.ask pre, #trace pre { max-height: 40vh; overflow: auto; margin: 8px 0; font: 13px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; }
+.added { background: color-mix(in srgb, var(--green) 20%, transparent); } .removed { background: color-mix(in srgb, var(--red) 18%, transparent); }
+summary { cursor: pointer; padding: 11px 14px; } details[open] > summary { border-bottom: 1px solid var(--line); }
+#trace { width: min(860px, 100vw - 24px); padding: 12px 16px 20px; } #trace form { text-align: right; } #trace details { border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 @media (max-width: 700px) {
   body { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
   aside { border: 0; padding: 12px; max-height: 38dvh; overflow-y: auto; }

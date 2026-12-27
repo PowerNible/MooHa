@@ -11,7 +11,7 @@ const log = $("log"), text = $("text"), dialog = $("dialog"), fields = $("settin
 // Minnet kan vara avstängt i webbläsaren. Då gäller valen tills sidan stängs.
 const recall = (place, key) => { try { return JSON.parse(window[place].getItem(key)); } catch { return null; } };
 const remember = (place, key, value) => { try { window[place].setItem(key, JSON.stringify(value)); } catch { /* går bra ändå */ } };
-let agents = [], chats = [], running = false, stopping = false;
+let agents = [], blank = {}, chats = [], running = false, stopping = false;
 let order = recall("localStorage", "mooha-order") ?? [];  // id för agenterna som svarar, i turordning
 let current = null, editing = null;  // det öppna samtalets id och agenten som ändras, eller null för nya
 const byId = id => agents.find(agent => agent.id === id);
@@ -100,12 +100,20 @@ const removeChat = (id, title) => confirm(`Ta bort samtalet "${title}"?`) && att
 });
 const stopReply = () => api("stop", { id: current }).catch(() => {});
 
+// En fråga från agenten om den får göra något. Ändringar i filer visas rad för rad.
+function askBox(id, { ask, detail }) {
+  const choose = (label, choice) => button(label, () => { box.remove(); attempt(() => api("decide", { id, choice })); });
+  const lines = detail.split("\n").map(line => make("div", { className: ask.startsWith("skriv ") ? { "+": "added", "-": "removed" }[line[0]] ?? "" : "" }, line || " "));
+  const box = make("div", { className: "ask", role: "alert" }, make("p", {}, "Får agenten göra detta? ", make("code", {}, ask)), make("pre", {}, ...lines),
+    choose("Tillåt", "yes"), choose("Tillåt alltid", "always"), choose("Neka", "no"));
+  return box;
+}
 // Hämtar ett svar och visar det medan det skrivs. Varje rad från servern är en händelse.
 async function fetchReply(id) {
   const reply = addReply(byId(id)?.name ?? "Agent"), waiting = make("p", { className: "waiting" }, "Skriver"), began = Date.now();
   const clock = setInterval(() => { waiting.textContent = `Skriver, ${Math.round((Date.now() - began) / 1000)} s`; }, 1000);
   let scrolled = show(Object.assign(put(reply.node, waiting), { ariaBusy: "true" }));  // skärmläsare väntar tills allt är klart
-  let last = {}, rest = "", unwritten = "", timer = 0;
+  let last = {}, rest = "", unwritten = "", timer = 0, box;
   const draw = () => {
     // Följ med nedåt tills svaret fyller fönstret, men aldrig om man själv har rullat.
     const follow = Math.abs(log.scrollTop - scrolled) < 3;
@@ -126,6 +134,10 @@ async function fetchReply(id) {
         if (last.step) reply.list.append(make("li", {}, last.step));
         unwritten += last.text ?? "";
         timer ||= setTimeout(draw, 50);  // 20 gånger i sekunden räcker för ögat
+        if (last.ask) {
+          waiting.before(box = askBox(current, last));
+          box.scrollIntoView({ block: "nearest" });
+        }
       }
     }
     if (!last.entry && !stopping) throw new Error(last.error ?? "Svaret avbröts.");
@@ -134,6 +146,7 @@ async function fetchReply(id) {
   } finally {
     [timer, clock].forEach(clearTimeout);
     waiting.remove();
+    box?.remove();
     reply.node.ariaBusy = null;
     if (!last.entry) reply.node.remove();
   }
@@ -174,12 +187,26 @@ text.onkeydown = event => {
 $("form").onclick = event => { if (!event.target.closest("button")) text.focus(); };
 $("stop").onclick = () => { stopping = $("stop").disabled = true; stopReply(); };
 $("reset").onclick = () => setCurrent(null, []);
+// Visar loggen för samtalet: vad modellen fick och svarade, vad verktygen gjorde och hur lång tid allt tog.
+const KINDS = { model: "Modell", tool: "Verktyg", check: "Kontroll", summary: "Sammanfattning", approval: "Fråga till dig" };
+$("show-trace").onclick = () => attempt(async () => {
+  const plain = value => typeof value === "string" ? value : JSON.stringify(value, null, 2).replaceAll("\\n", "\n");
+  const rows = (await api("get_log", { id: current })).map(({ time, kind, seconds, ...data }) => {
+    const tokens = data.usage ? `${data.usage.prompt_tokens} + ${data.usage.completion_tokens} tokens, ` : "";
+    return make("details", {}, make("summary", {}, `${KINDS[kind]} ${data.name ?? data.rule ?? data.command ?? data.model ?? ""} `,
+      make("small", {}, `${tokens}${seconds.toLocaleString("sv")} s, kl. ${time.slice(11)}`)),
+    make("pre", {}, Object.entries(data).map(([key, value]) => `${key}: ${plain(value)}`).join("\n\n")));
+  });
+  $("rows").replaceChildren(...rows.length ? rows : ["Loggen är tom."]);
+  $("trace").showModal();
+});
 
 function update() {
   const focused = document.activeElement?.id;
   $("order").textContent = order.map(id => byId(id)?.name).join(" → ") || "Välj en agent till vänster";
   $("send").disabled = !order.length;
   $("reset").disabled = $("new").disabled = running;
+  $("show-trace").hidden = !current;
   $("chats-label").hidden = !chats.length;
   const row = (main, icon, ariaLabel, onclick) =>
     make("li", {}, Object.assign(main, { disabled: running }), button(icon, onclick, { className: "edit", disabled: running, ariaLabel }));
@@ -201,32 +228,37 @@ function setOrder(ids) {
   update();
 }
 const load = () => attempt(async () => {
-  ({ agents, chats } = await api("get_all"));
+  ({ agents, blank, chats } = await api("get_all"));
   const kept = order.filter(byId);
   setOrder(kept.length || !agents.length ? kept : [(byId("assistent") ?? agents[0]).id]);
 });
 
 function fill(values) {
-  for (const key in values) if (fields[key]) fields[key][key === "thinking" ? "checked" : "value"] = values[key];
+  for (const key in values) {
+    if (fields[key]?.type === "checkbox") fields[key].checked = values[key];
+    else if (fields[key]) fields[key].value = [values[key]].flat().join("\n");  // en lista visas med ett värde per rad
+  }
   $("shown").textContent = Number(fields.temperature.value).toLocaleString("sv", { minimumFractionDigits: 1 });
 }
 function openSettings(agent) {
   editing = agent;
-  const wanted = (agent ?? byId(order[0]))?.model;
+  const values = agent ?? { ...blank, model: byId(order[0])?.model, server: byId(order[0])?.server ?? blank.server };
   const setModels = (names, note = "") => {
-    const missing = wanted && !names.includes(wanted) ? [new Option(wanted + note, wanted)] : [];
+    const wanted = fields.model.value || values.model, missing = wanted && !names.includes(wanted) ? [new Option(wanted + note, wanted)] : [];
     fields.model.replaceChildren(...missing, ...names.map(name => new Option(name, name, false, name === wanted)));
   };
+  fields.model.replaceChildren();
   setModels([]);
-  fill({ name: "", system_prompt: "", folder: "", temperature: 0.7, thinking: false, template: "", ...agent });
+  fill({ ...values, template: "" });
   $("title").textContent = agent ? "Inställningar" : "Ny agent";
   [$("remove").hidden, $("pick-folder").hidden] = [!agent, !window.pywebview];  // pywebview finns bara i det egna fönstret
   showProblem("");
   dialog.showModal();
-  attempt(() => api("list_models").then(installed => {
+  fields.server.onchange = () => attempt(() => api("list_models", { server: fields.server.value }).then(installed => {
     setModels(installed, " (inte installerad)");
-    if (!installed.length) showProblem("Inga modeller är installerade i Ollama.");
+    showProblem(installed.length ? "" : "Inga modeller är installerade på modellservern.");
   }), showProblem);
+  fields.server.onchange();
 }
 // Sparar eller tar bort, och stänger rutan om det gick bra. Knappen spärras så att inget sparas två gånger.
 function finish(action) {
@@ -243,7 +275,8 @@ $("pick-folder").onclick = () => attempt(async () => fill({ folder: await window
   () => showProblem("Kunde inte öppna mappväljaren. Skriv in sökvägen i stället."));
 $("settings").onsubmit = event => {
   event.preventDefault();
-  const saved = api("save_agent", { id: editing?.id, ...Object.fromEntries(new FormData($("settings"))) });
+  const switches = { thinking: fields.thinking.checked, can_change: fields.can_change.checked };
+  const saved = api("save_agent", { id: editing?.id, ...Object.fromEntries(new FormData($("settings"))), ...switches });
   finish(async () => { const id = await saved; if (!editing) order.push(id); });
 };
 $("remove").onclick = () => confirm(`Ta bort ${editing.name}? Filen raderas.`) && finish(() => api("delete", { kind: "agents", id: editing.id }));
