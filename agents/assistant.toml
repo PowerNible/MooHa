@@ -1,0 +1,4 @@
+name = "Assistant"
+model = "qwen3.5:9b"
+system_prompt = "You are a helpful assistant. Keep your answers short."
+tools = []

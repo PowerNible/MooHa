@@ -1,4 +1,4 @@
-"""Modellservern. Vilken som helst med OpenAI:s gränssnitt duger, men bara på den egna datorn eller det egna nätverket."""
+"""The model server. Any server with OpenAI's interface will do, but only on this computer or the local network."""
 import ast
 import asyncio
 import json
@@ -11,52 +11,52 @@ from urllib.parse import urlsplit
 from mooha import Problem, require
 
 OLLAMA = "http://localhost:11434/v1"
-CLOUD = re.compile(r"[-:]cloud$")  # Ollama skickar vidare till internet när modellens namn slutar så
+CLOUD = re.compile(r"[-:]cloud$")  # Ollama passes everything on to the internet when the name of the model ends like this
 
 class BrokenCall(Problem):
-    """Modellen skrev ett verktygsanrop som inte går att tolka."""
+    """The model wrote a tool call that cannot be understood."""
 
 @cache
 def client(server: str):
-    import httpx  # tar tid att ladda, så det väntar tills det behövs
+    import httpx  # takes time to load, so it waits until it is needed
     key = os.environ.get("MOOHA_API_KEY")
-    # trust_env=False gör att inget kan ta vägen genom en proxy någon annanstans.
+    # trust_env=False makes sure that nothing goes through a proxy somewhere else.
     return httpx.AsyncClient(base_url=server, timeout=httpx.Timeout(600, connect=10), trust_env=False,
                              headers={"Authorization": f"Bearer {key}"} if key else None)  # fmt: skip
 
 async def require_local(server: str) -> None:
-    """Vägra adresser ute på internet, så att inget som sägs i samtalen kan hamna i molnet."""
+    """Refuse addresses on the internet, so that nothing said in the chats can end up in the cloud."""
     try:
         found = await asyncio.get_running_loop().getaddrinfo(urlsplit(server).hostname or "", None)
     except (OSError, ValueError):
-        raise Problem(f"Hittar inte modellservern {server}. Kontrollera adressen.")
+        raise Problem(f"Cannot find the model server {server}. Check the address.")
     require(not any(ip_address(address[4][0]).is_global for address in found),
-            f"{server} ligger på internet. MooHa använder bara modeller på den egna datorn eller det egna nätverket.")  # fmt: skip
+            f"{server} is on the internet. MooHa only uses models on this computer or the local network.")  # fmt: skip
 
 def explain(reason: str, model: str) -> Problem:
-    """Gör om serverns felmeddelande till något som går att åtgärda."""
+    """Turn the server's error message into something that can be acted on."""
     if "support tools" in reason:
-        return Problem(f"{model} kan inte använda verktyg. Välj en annan modell, eller ta bort agentens mapp.")
-    return (BrokenCall if re.search(r"pars\w* tool call", reason) else Problem)(f"Fel från modellservern: {reason[:500]}")
+        return Problem(f"{model} cannot use tools. Choose another model, or remove the agent's folder.")
+    return (BrokenCall if re.search(r"pars\w* tool call", reason) else Problem)(f"Error from the model server: {reason[:500]}")
 
 async def ask_server(server: str, method: str, path: str, model: str = "", **options):
-    """Ge modellserverns svar rad för rad, grupperat efter hur det kom över nätet."""
+    """Yield the model server's response line by line, grouped by how it arrived over the network."""
     import httpx
     await require_local(server)
     rest = b""
     try:
         async with client(server).stream(method, path, **options) as response:
-            require(response.status_code != 404, f"Modellen finns inte. Kör: ollama pull {model}" if model else f"Hittar inget på {server}{path}.")
+            require(response.status_code != 404, f"The model does not exist. Run: ollama pull {model}" if model else f"Found nothing at {server}{path}.")
             if response.is_error:
-                raise explain((await response.aread()).decode(errors="replace") or f"kod {response.status_code}", model)
+                raise explain((await response.aread()).decode(errors="replace") or f"status {response.status_code}", model)
             async for data in response.aiter_bytes():
                 *lines, rest = (rest + data).split(b"\n")
                 yield lines
             yield [rest]
     except httpx.ConnectError:
-        raise Problem(f"Når inte modellservern på {server}. Är den igång?")
+        raise Problem(f"Cannot reach the model server at {server}. Is it running?")
     except httpx.TimeoutException:
-        raise Problem("Modellen svarade inte i tid.")
+        raise Problem("The model did not answer in time.")
     except httpx.HTTPError as error:
         raise explain(str(error), model)
 
@@ -65,8 +65,8 @@ async def list_models(server: str = OLLAMA) -> list[str]:
     return sorted(model["id"] for model in json.loads(b"\n".join(lines))["data"] or [] if not CLOUD.search(model["id"]))
 
 async def stream(agent, messages: list[dict], tools: list[dict]):
-    """Ge modellens svar bit för bit som text, sedan antalet tokens om servern räknar dem, och sist en lista med verktygsanropen."""
-    require(not CLOUD.search(agent.model), f"{agent.model} körs i molnet. Välj en modell som finns på datorn.")
+    """Yield the model's answer bit by bit as text, then the number of tokens if the server counts them, and finally a list of the tool calls."""
+    require(not CLOUD.search(agent.model), f"{agent.model} runs in the cloud. Choose a model that is on this computer.")
     body = {"model": agent.model, "messages": messages, "temperature": agent.temperature, "stream": True, "stream_options": {"include_usage": True}}
     body |= ({"tools": tools} if tools else {}) | ({} if agent.thinking else {"reasoning_effort": "none"})
     calls, usage = [], None
@@ -76,14 +76,14 @@ async def stream(agent, messages: list[dict], tools: list[dict]):
             if not line.startswith(b"data:") or line.strip().endswith(b"[DONE]"):
                 continue
             chunk = json.loads(line[5:])
-            # Ett fel kan komma även efter att svaret har börjat.
+            # An error can arrive even after the answer has started.
             if error := chunk.get("error"):
                 raise explain(str(error.get("message", error) if isinstance(error, dict) else error), agent.model)
             usage = chunk.get("usage") or usage
             for choice in chunk.get("choices") or []:
                 text += choice["delta"].get("content") or ""
                 for part in choice["delta"].get("tool_calls") or []:
-                    # Ett anrop kan komma helt eller uppdelat. Ett nytt id betyder ett nytt anrop.
+                    # A call can arrive whole or in parts. A new id means a new call.
                     if not calls or part.get("id") not in (None, "", calls[-1]["id"]):
                         calls.append(new_call(part.get("id") or "call"))
                     for key in ("name", "arguments"):
@@ -98,23 +98,23 @@ def new_call(id: str, name: str = "", arguments: str = "") -> dict:
     return {"id": id, "type": "function", "function": {"name": name, "arguments": arguments}}
 
 def parse(text: str):
-    """Tolka JSON. Små modeller glömmer ibland att skriva radbrytningar som \\n, eller skriver som i Python."""
+    """Parse JSON. Small models sometimes forget to write line breaks as \\n, or write as in Python."""
     try:
         return json.loads(text, strict=False)
     except ValueError as error:
         try:
             return ast.literal_eval(text.strip())
         except (ValueError, SyntaxError, MemoryError, RecursionError):
-            raise BrokenCall(f"Verktygsanropet är inte giltig JSON: {error}")
+            raise BrokenCall(f"The tool call is not valid JSON: {error}")
 
 def calls_in_text(text: str, names) -> list[dict]:
-    """Verktygsanrop som modellen skrev i själva svaret i stället för på rätt sätt."""
+    """Tool calls that the model wrote in the answer itself instead of in the right way."""
     marked = re.findall(r"<tool_call>\s*(.*?)\s*(?:</tool_call>|$)", text, re.DOTALL)
     try:
         found = [parse(item) for item in marked or [text]]
     except BrokenCall:
         if marked:
             raise
-        return []  # det var ett vanligt svar
+        return []  # it was an ordinary answer
     found = [call for call in found if isinstance(call, dict) and call.get("name") in names]
     return [new_call(f"call-{n}", call["name"], json.dumps(call.get("arguments", call.get("parameters")))) for n, call in enumerate(found)]

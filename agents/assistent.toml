@@ -1,4 +1,0 @@
-name = "Assistent"
-model = "qwen3.5:9b"
-system_prompt = "Du är en hjälpsam assistent. Svara kort och på svenska."
-tools = []

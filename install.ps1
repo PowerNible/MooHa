@@ -8,7 +8,7 @@ if (Get-Process MooHa -ErrorAction SilentlyContinue) { throw "MooHa is running. 
 Write-Host "Building MooHa.exe, this takes a minute or two..."
 Invoke-Python -m pip install --quiet --disable-pip-version-check -e ".[app]"
 $data = "index.html", "style.css", "app.js", "icon.svg" | ForEach-Object { "--add-data"; "$PSScriptRoot\src\mooha\gui\${_}:mooha/gui" }
-$data += "--add-data", "$PSScriptRoot\agents\assistent.toml:agents", "--icon", "$PSScriptRoot\packaging\mooha.ico"
+$data += "--add-data", "$PSScriptRoot\agents\assistant.toml:agents", "--icon", "$PSScriptRoot\packaging\mooha.ico"
 Invoke-Python -m PyInstaller --noconfirm --clean --log-level ERROR --windowed --name MooHa --specpath build --paths src @data src\mooha\gui\app.py
 # The first time, bring along the agents already created in this folder.
 if (-not (Test-Path "$env:APPDATA\MooHa\agents")) { Copy-Item -Recurse agents (New-Item -ItemType Directory -Force "$env:APPDATA\MooHa") }
