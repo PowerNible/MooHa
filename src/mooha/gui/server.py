@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from mooha.agent import AgentConfig, load_config, make_agent, save_config
 from mooha.chat import Chat, load_chat, save_chat
 from mooha.models import explain_error, list_models
+from mooha.tools import READ_TOOLS
 
 AGENTS_DIR = Path("agents")
 CHATS_DIR = Path("chats")
@@ -46,6 +47,20 @@ class Settings(BaseModel):
     system_prompt: str
     temperature: float = Field(ge=0, le=2)
     thinking: bool = False
+    folder: str = ""
+
+
+def apply(settings: Settings, config: AgentConfig) -> AgentConfig:
+    """Lägg in inställningarna och behåll det som inte syns i fönstret, till exempel max_steps."""
+    # Windows sätter citattecken runt en sökväg som kopieras i Utforskaren.
+    folder = settings.folder.strip().strip('"')
+    if folder:
+        path = Path(folder).expanduser()
+        if not path.is_absolute() or not path.is_dir():
+            raise HTTPException(400, "Mappen finns inte. Ange hela sökvägen.")
+        folder = str(path)
+    tools = config.tools or (READ_TOOLS if folder else [])
+    return replace(config, **settings.model_dump() | {"folder": folder, "tools": tools})
 
 
 def agent_files() -> dict[str, Path]:
@@ -136,9 +151,10 @@ def list_agents():
 @app.post("/api/agents")
 def create_agent(settings: Settings):
     with lock:
+        config = apply(settings, AgentConfig("", "", "", []))
         AGENTS_DIR.mkdir(exist_ok=True)
         agent_id = new_id(settings.name)
-        save_config(AgentConfig(tools=[], **settings.model_dump()), AGENTS_DIR / f"{agent_id}.toml")
+        save_config(config, AGENTS_DIR / f"{agent_id}.toml")
         return {"id": agent_id}
 
 
@@ -146,9 +162,7 @@ def create_agent(settings: Settings):
 def update_agent(agent_id: str, settings: Settings):
     with lock:
         path = find_file(agent_id)
-        # replace behåller det som inte syns i fönstret, till exempel tools.
-        config = replace(load_config(path), **settings.model_dump())
-        save_config(config, path)
+        save_config(apply(settings, load_config(path)), path)
         return {"id": agent_id}
 
 
@@ -200,8 +214,8 @@ def add_message(chat_id: str, message: Message):
 async def reply(chat_id: str, agent_id: str):
     """Låt en agent svara. Fönstret anropar detta en gång per agent, i tur och ordning.
 
-    Svaret är en JSON-rad per händelse: först många {"text": ...} och sist
-    {"entry": ...} eller {"error": ...}.
+    Svaret är en JSON-rad per händelse: först många {"text": ...} och
+    {"step": ...}, och sist {"entry": ...} eller {"error": ...}.
     """
     if chat_id in running:
         raise HTTPException(409, "En agent svarar redan i samtalet.")
@@ -213,7 +227,10 @@ async def reply(chat_id: str, agent_id: str):
     async def answer():
         try:
             entry = await chat.ask(
-                agent_id, make_agent(config), lambda piece: events.put_nowait({"text": piece})
+                agent_id,
+                make_agent(config),
+                on_text=lambda piece: events.put_nowait({"text": piece}),
+                on_step=lambda step: events.put_nowait({"step": step}),
             )
         except httpx.HTTPError as error:
             events.put_nowait({"error": explain_error(error, config.model)})

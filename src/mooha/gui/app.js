@@ -137,23 +137,25 @@ function showEntry(entry) {
     return add(node);
   }
   const node = make("article");
-  node.append(make("div", "name", entry.name), format(entry.text.trim() || "(tomt svar)"));
+  const steps = make("ul", "steps");
+  steps.append(...(entry.steps ?? []).map(step => make("li", "", step)));
+  node.append(make("div", "name", entry.name), steps, format(entry.text.trim() || "(tomt svar)"));
   return add(node);
 }
 
 // Ett svar som växer medan det skrivs.
 function showGrowing(name) {
-  const node = make("article"), body = make("div", "body");
+  const node = make("article"), steps = make("ul", "steps"), body = make("div", "body");
   let content = "", frame = 0, scrolled;
   node.setAttribute("aria-busy", "true");  // skärmläsare väntar tills svaret är klart
-  node.append(make("div", "name", name), body);
+  node.append(make("div", "name", name), steps, body);
   add(node);
   scrolled = log.scrollTop;
 
-  function draw() {
+  function draw(finished) {
     frame = 0;
     // Bara det som har ändrats byts ut, så att markerad text ovanför ligger kvar.
-    const fresh = [...format(content.trim() || "(tomt svar)").children];
+    const fresh = [...format(content.trim() || (finished === true ? "(tomt svar)" : "")).children];
     fresh.forEach((block, i) => {
       const old = body.children[i];
       if (!old) body.append(block);
@@ -168,19 +170,24 @@ function showGrowing(name) {
   }
   return {
     write(piece) { content += piece; frame ||= requestAnimationFrame(draw); },
-    finish() { cancelAnimationFrame(frame); draw(); node.removeAttribute("aria-busy"); },
+    step(done) { steps.append(make("li", "", done)); frame ||= requestAnimationFrame(draw); },
+    finish() { cancelAnimationFrame(frame); draw(true); node.removeAttribute("aria-busy"); },
     remove() { cancelAnimationFrame(frame); node.remove(); },
   };
 }
 
 function showWaiting(name) {
   const node = make("div", "waiting", `${name} skriver`);
-  add(node);
   const began = Date.now();
   const timer = setInterval(() => {
     node.textContent = `${name} skriver, ${Math.round((Date.now() - began) / 1000)} s`;
   }, 1000);
-  return () => { clearInterval(timer); node.remove(); };
+  add(node);
+  return {
+    show() { log.append(node); },
+    hide() { node.remove(); },
+    end() { clearInterval(timer); node.remove(); },
+  };
 }
 
 function showError(message, retry) {
@@ -267,7 +274,7 @@ const stopReply = () => api(`${chatUrl(current)}/stop`, "POST").catch(() => {});
 // Hämtar ett svar och visar det medan det skrivs.
 async function streamReply(id) {
   const name = byId(id)?.name ?? "Agent";
-  const done = showWaiting(name);
+  const waiting = showWaiting(name);
   let growing = null, last = null;
   try {
     const response = await request(`${chatUrl(current)}/replies/${encodeURIComponent(id)}`, "POST");
@@ -281,9 +288,10 @@ async function streamReply(id) {
       rest = lines.pop();
       for (const line of lines) {
         last = JSON.parse(line);
-        if (!last.text) continue;
-        if (!growing) { done(); growing = showGrowing(name); }
-        growing.write(last.text);
+        if (!last.text && !last.step) continue;
+        if (!growing) { waiting.hide(); growing = showGrowing(name); }
+        if (last.text) { waiting.hide(); growing.write(last.text); }
+        else { waiting.show(); growing.step(last.step); }  // efter ett steg tänker modellen vidare
       }
     }
     if (last?.error) throw new Error(last.error);
@@ -293,7 +301,7 @@ async function streamReply(id) {
   } catch (error) {
     growing?.remove();
     throw error;
-  } finally { done(); }
+  } finally { waiting.end(); }
 }
 
 // Agenterna svarar en i taget, så att nästa hinner se svaret före.
@@ -414,6 +422,8 @@ async function openSettings(target) {
   el("prompt").value = target?.system_prompt ?? "";
   el("thinking").checked = target?.thinking ?? false;
   setTemperature(target?.temperature ?? 0.7);
+  el("folder").value = target?.folder ?? "";
+  el("pick-folder").hidden = !window.pywebview;  // finns bara i det egna fönstret, inte i en webbläsare
   el("template").value = "";
   el("problem").textContent = "";
   el("remove").hidden = !target;
@@ -441,6 +451,13 @@ el("template").addEventListener("change", event => {
 });
 el("temperature").addEventListener("input", event => setTemperature(event.target.value));
 
+el("pick-folder").addEventListener("click", async () => {
+  try {
+    const folder = await window.pywebview.api.pick_folder();
+    if (folder) el("folder").value = folder;
+  } catch { el("problem").textContent = "Kunde inte öppna mappväljaren. Skriv in sökvägen i stället."; }
+});
+
 el("settings").addEventListener("submit", async event => {
   event.preventDefault();
   el("save").disabled = true;
@@ -450,6 +467,7 @@ el("settings").addEventListener("submit", async event => {
     system_prompt: el("prompt").value,
     temperature: Number(el("temperature").value),
     thinking: el("thinking").checked,
+    folder: el("folder").value,
   };
   try {
     if (editing) await api(agentUrl(editing.id), "PUT", body);

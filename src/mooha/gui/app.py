@@ -40,6 +40,16 @@ def open_socket() -> socket.socket:
     raise OSError("Hittar ingen ledig port.")
 
 
+class Api:
+    """Det som sidan kan be fönstret om, via window.pywebview.api."""
+
+    def pick_folder(self) -> str | None:
+        """Låt användaren välja en mapp. None om det avbryts."""
+        kind = webview.FileDialog.FOLDER if hasattr(webview, "FileDialog") else webview.FOLDER_DIALOG
+        chosen = webview.windows[0].create_file_dialog(kind)
+        return chosen[0] if chosen else None
+
+
 def main():
     if getattr(sys, "frozen", False):  # körs som MooHa.exe
         server.AGENTS_DIR = prepare_agents(data_dir() / "agents", Path(sys._MEIPASS) / "agents")
@@ -57,6 +67,7 @@ def main():
         height=800,
         min_size=(420, 500),
         text_select=True,
+        js_api=Api(),
     )
     # private_mode=False gör att fönstret minns vilka agenter som är valda.
     webview.start(private_mode=False, storage_path=str(data_dir() / "webview"))

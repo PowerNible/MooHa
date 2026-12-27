@@ -7,7 +7,7 @@ import pytest
 
 from mooha.agent import Agent, AgentConfig, load_config
 from mooha.chat import Chat, load_chat, save_chat
-from mooha.models import ChatModel
+from mooha.models import ChatModel, ToolCall, explain_error
 
 
 class FakeModel:
@@ -15,14 +15,14 @@ class FakeModel:
         self.name = name
         self.calls = []
 
-    async def stream(self, messages):
+    async def stream(self, messages, tools=None):
         self.calls.append(messages)
         yield self.name
         yield f" {len(self.calls)}"
 
 
 class BrokenModel:
-    async def stream(self, messages):
+    async def stream(self, messages, tools=None):
         yield "halvt"
         raise RuntimeError("trasig")
 
@@ -40,12 +40,12 @@ def read_stream(monkeypatch, *chunks):
     body = "".join(f"data: {chunk if isinstance(chunk, str) else json.dumps(chunk)}\n\n" for chunk in chunks)
     transport = httpx.MockTransport(lambda request: httpx.Response(200, text=body))
     client = httpx.AsyncClient
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **options: client(transport=transport, **options))
-
     async def collect():
         return [piece async for piece in ChatModel("m").stream([])]
 
-    return asyncio.run(collect())
+    with monkeypatch.context() as patch:
+        patch.setattr(httpx, "AsyncClient", lambda **options: client(transport=transport, **options))
+        return asyncio.run(collect())
 
 
 def delta(**fields):
@@ -60,6 +60,63 @@ def test_stream_gives_only_the_answer(monkeypatch):
 def test_error_in_the_middle_of_a_stream(monkeypatch):
     with pytest.raises(httpx.HTTPError, match="slut på minne"):
         read_stream(monkeypatch, delta(content="hej"), {"error": {"message": "slut på minne"}})
+
+
+def call_part(index, id=None, name=None, arguments=""):
+    return delta(tool_calls=[{"index": index, "id": id, "function": {"name": name, "arguments": arguments}}])
+
+
+def test_tool_calls_whole_or_in_parts(monkeypatch):
+    whole = read_stream(monkeypatch, call_part(0, "a", "x", "{}"), call_part(0, "b", "y", "{}"))
+    assert whole == [ToolCall("a", "x", "{}"), ToolCall("b", "y", "{}")]
+    parts = read_stream(monkeypatch, call_part(0, "a", "x", '{"p'), call_part(0, arguments='": 1}'))
+    assert parts == [ToolCall("a", "x", '{"p": 1}')]
+
+
+def test_model_without_tools_is_explained():
+    response = httpx.Response(400, text='{"error": "m does not support tools"}', request=httpx.Request("POST", "http://x"))
+    with pytest.raises(httpx.HTTPError) as caught:
+        response.raise_for_status()
+    assert "kan inte läsa filer" in explain_error(caught.value, "m")
+
+
+class ToolModel:
+    """Vill läsa samma fil varje gång den får använda verktyg."""
+
+    def __init__(self, times):
+        self.times, self.calls = times, []
+
+    async def stream(self, messages, tools=None):
+        self.calls.append((list(messages), tools))
+        if tools and len(self.calls) <= self.times:
+            yield "Jag tittar."
+            yield ToolCall("1", "read_file", '{"path": "a.txt"}')
+        else:
+            yield "Klart."
+
+
+def test_agent_reads_a_file_and_then_answers(tmp_path):
+    (tmp_path / "a.txt").write_text("hemligt ord: ko", encoding="utf-8")
+    model, chat = ToolModel(times=1), Chat()
+    chat.add_user("fråga")
+    entry = ask(chat, "a", Agent(AgentConfig("A", "m", "Hej", ["read_file"], folder=str(tmp_path)), model))
+    assert (entry.text, entry.steps) == ("Jag tittar.\n\nKlart.", ["Läste a.txt"])
+    assert model.calls[1][0][-1] == {"role": "tool", "tool_call_id": "1", "content": "hemligt ord: ko"}
+
+
+def test_max_steps_always_ends_with_an_answer(tmp_path):
+    model, chat = ToolModel(times=99), Chat()
+    chat.add_user("fråga")
+    config = AgentConfig("A", "m", "Hej", ["read_file"], max_steps=3, folder=str(tmp_path))
+    assert ask(chat, "a", Agent(config, model)).text.endswith("Klart.")
+    assert [bool(tools) for _, tools in model.calls] == [True, True, False]
+
+
+def test_no_folder_means_no_tools():
+    model, chat = ToolModel(times=1), Chat()
+    chat.add_user("fråga")
+    ask(chat, "a", Agent(AgentConfig("A", "m", "Hej", ["read_file"]), model))
+    assert model.calls[0][1] == []
 
 
 def test_single_agent_remembers_conversation():

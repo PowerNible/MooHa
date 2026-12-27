@@ -63,6 +63,10 @@
       <label class="row">Tänk före svar <input id="thinking" class="switch" type="checkbox" role="switch"></label>
     </div>
     <p class="caption">Låg temperatur ger jämnare svar, hög ger mer varierade. Tänkande kan ge bättre svar på svåra frågor men tar mycket längre tid.</p>
+    <div class="group">
+      <div class="row"><label for="folder">Mapp</label> <input id="folder" autocomplete="off" spellcheck="false" placeholder="Ingen"><button id="pick-folder" class="plain" type="button" hidden>Välj</button></div>
+    </div>
+    <p class="caption">Agenten kan läsa alla filer i mappen och dess undermappar, men aldrig ändra dem.</p>
     <button id="remove" class="group danger" type="button">Ta bort agent</button>
   </form>
 </dialog>

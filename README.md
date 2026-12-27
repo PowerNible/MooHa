@@ -10,6 +10,7 @@ A small, modular harness for running AI agents on your own computer. Give each a
 - **Agents you define yourself:** role, model, temperature, and whether the model should think before answering.
 - **Several agents in one chat.** They answer in the order you pick them, and each one sees what the others wrote.
 - **Replies appear as they are written,** and you can stop them at any time. What was written so far is kept.
+- **Agents that read your files,** in a folder you choose. They can never change anything.
 - **Saved chats.** Open an earlier chat from the sidebar and carry on.
 - **Desktop app, web interface and terminal chat** built on the same code.
 
@@ -82,6 +83,14 @@ thinking = false
 
 Agents you create are ignored by Git and stay on your computer.
 
+### Reading files
+
+Choose a folder in an agent's settings, and the agent can list and read the text files in it, including subfolders. Each file it opens is shown above its reply. Files outside the folder are refused, and nothing can be changed. The files are only sent to your model server.
+
+The model must support tools, as `qwen3.5` does. Other agents in the chat see the reply, not the files. In the `.toml` file this is `folder` together with `tools = ["list_files", "read_file"]`.
+
+Long files are read in parts and fill up the context quickly, see [Long chats](#long-chats).
+
 ### Saved chats
 
 Every chat is saved as a JSON file in `chats/` after each message. The files are ignored by Git. Chats in the terminal are not saved.
@@ -96,6 +105,7 @@ Ollama uses a short context window by default on many graphics cards, so agents 
 |---|---|
 | `models.py` | Talks to the model server |
 | `agent.py` | An agent: its settings, and how it answers |
+| `tools.py` | The tools an agent can use |
 | `chat.py` | The conversation, how each agent sees it, and saving it to a file |
 | `cli.py` | Terminal chat |
 | `gui/server.py` | Web server for the interface |
@@ -105,12 +115,13 @@ The GUI depends on the core, never the other way around. A model only knows the 
 
 ## Limitations
 
-- Agents cannot use tools yet. `tools.py` is a placeholder.
+- Agents can read files, but not write them, search the web or run programs.
+- PDF and Word files cannot be read, only text.
 - The server only accepts connections from your own computer.
 
 ## Roadmap
 
-- [ ] Tools, starting with reading files from a chosen folder
+- [ ] More tools, such as searching in files
 - [ ] Test tasks for comparing agents and models
 - [ ] Ready-made `.exe` to download
 

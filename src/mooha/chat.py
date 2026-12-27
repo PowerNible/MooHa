@@ -1,11 +1,11 @@
 import asyncio
 import json
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from threading import Lock
 
-from mooha.agent import Agent
+from mooha.agent import Agent, Step
 
 USER = "user"
 
@@ -17,6 +17,7 @@ class Entry:
     author: str  # USER eller agentens id
     name: str
     text: str
+    steps: list[str] = field(default_factory=list)  # vad agenten gjorde, till exempel läste en fil
 
 
 class Chat:
@@ -36,23 +37,33 @@ class Chat:
         self.entries.append(entry)
         return entry
 
-    async def ask(self, agent_id: str, agent: Agent, on_text: Callable[[str], None]) -> Entry | None:
+    async def ask(
+        self,
+        agent_id: str,
+        agent: Agent,
+        on_text: Callable[[str], None],
+        on_step: Callable[[str], None] = lambda step: None,
+    ) -> Entry | None:
         """Låt en agent svara på samtalet så här långt.
 
-        on_text får varje bit av svaret när den kommer. Avbryts anropet behålls
-        det som hann skrivas. Var det ingenting returneras None.
+        on_text får varje bit av svaret när den kommer, och on_step det agenten
+        gör på vägen. Avbryts anropet behålls det som hann skrivas. Var det ingenting returneras None.
         """
         others = any(entry.author not in (USER, agent_id) for entry in self.entries)
-        text = ""
+        text, steps = "", []
         try:
             async for piece in agent.answer(self.messages_for(agent_id), in_group=others):
-                text += piece
-                on_text(piece)
+                if isinstance(piece, Step):
+                    steps.append(piece.text)
+                    on_step(piece.text)
+                else:
+                    text += piece
+                    on_text(piece)
         except asyncio.CancelledError:
             if not text.strip():
                 return None
         # Sparas först när svaret är slut, så att ett fel inte stör historiken.
-        entry = Entry(agent_id, agent.config.name, text)
+        entry = Entry(agent_id, agent.config.name, text, steps)
         self.entries.append(entry)
         return entry
 

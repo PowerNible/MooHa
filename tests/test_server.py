@@ -40,10 +40,18 @@ def test_update_keeps_hidden_fields(client, tmp_path):
     assert config.system_prompt == SETTINGS["system_prompt"]
 
 
+def test_folder_gives_the_agent_tools(client, tmp_path):
+    agent_id = client.post("/api/agents", json=SETTINGS | {"folder": f'"{tmp_path}"'}).json()["id"]
+    config = load_config(tmp_path / f"{agent_id}.toml")
+    assert (config.folder, config.tools) == (str(tmp_path), ["list_files", "read_file"])
+    for bad in (str(tmp_path / "saknas"), "agents"):
+        assert client.put(f"/api/agents/{agent_id}", json=SETTINGS | {"folder": bad}).status_code == 400
+
+
 def test_reply_uses_saved_settings(client, monkeypatch):
     seen = []
 
-    async def fake_chat(model, messages):
+    async def fake_chat(model, messages, tools=None):
         seen.append((model.name, model.temperature, model.thinking))
         yield "h"
         yield "ej"
@@ -52,7 +60,7 @@ def test_reply_uses_saved_settings(client, monkeypatch):
     agent_id = client.post("/api/agents", json=SETTINGS).json()["id"]
     chat_url = "/api/chats/" + client.post("/api/chats", json={"text": "fråga"}).json()["id"]
     lines = client.post(f"{chat_url}/replies/{agent_id}").text.splitlines()
-    entry = {"author": agent_id, "name": "Örjan", "text": "hej"}
+    entry = {"author": agent_id, "name": "Örjan", "text": "hej", "steps": []}
     assert [json.loads(line) for line in lines] == [{"text": "h"}, {"text": "ej"}, {"entry": entry}]
     client.put(f"/api/agents/{agent_id}", json=SETTINGS | {"temperature": 1.5, "thinking": True})
     client.post(f"{chat_url}/messages", json={"text": "fråga"})
@@ -77,7 +85,7 @@ def test_chats_are_separate_and_latest_comes_first(client, tmp_path):
 
 
 def test_question_is_kept_when_the_model_fails(client, monkeypatch):
-    async def broken(model, messages):
+    async def broken(model, messages, tools=None):
         yield "halvt"
         raise httpx.ConnectError("nere")
 
@@ -91,7 +99,7 @@ def test_question_is_kept_when_the_model_fails(client, monkeypatch):
 
 @pytest.mark.parametrize("written, saved", [("halvt", ["fråga", "halvt"]), ("", ["fråga"])])
 def test_stop_keeps_what_was_written(client, monkeypatch, written, saved):
-    async def slow(model, messages):
+    async def slow(model, messages, tools=None):
         if written:
             yield written
         await asyncio.sleep(60)

@@ -26,7 +26,14 @@ def main():
         chat.add_user(text)
         try:
             print("AI: ", end="", flush=True)
-            asyncio.run(chat.ask(path.stem, agent, lambda piece: print(piece, end="", flush=True)))
+            asyncio.run(
+                chat.ask(
+                    path.stem,
+                    agent,
+                    on_text=lambda piece: print(piece, end="", flush=True),
+                    on_step=lambda step: print(f"\n[{step}]", flush=True),
+                )
+            )
             print()
         except httpx.HTTPError as error:
             print()

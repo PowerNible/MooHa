@@ -67,6 +67,8 @@ header { display: flex; justify-content: flex-end; padding: 10px 16px; }
 .user { display: flex; justify-content: flex-end; }
 .user > div { max-width: 80%; padding: 10px 16px; border-radius: 16px; background: var(--fill); white-space: pre-wrap; overflow-wrap: anywhere; }
 .name { font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
+.steps { list-style: none; margin: 0 0 12px; padding: 0; color: var(--muted); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.steps:empty { display: none; }
 .body { overflow-wrap: anywhere; }
 .body > * { margin: 0 0 14px; }
 .body > :last-child { margin-bottom: 0; }
