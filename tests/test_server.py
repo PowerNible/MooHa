@@ -1,3 +1,5 @@
+import asyncio
+import json
 import os
 
 import httpx
@@ -41,14 +43,17 @@ def test_update_keeps_hidden_fields(client, tmp_path):
 def test_reply_uses_saved_settings(client, monkeypatch):
     seen = []
 
-    def fake_chat(model, messages):
+    async def fake_chat(model, messages):
         seen.append((model.name, model.temperature, model.thinking))
-        return "hej"
+        yield "h"
+        yield "ej"
 
-    monkeypatch.setattr("mooha.models.ChatModel.chat", fake_chat)
+    monkeypatch.setattr("mooha.models.ChatModel.stream", fake_chat)
     agent_id = client.post("/api/agents", json=SETTINGS).json()["id"]
     chat_url = "/api/chats/" + client.post("/api/chats", json={"text": "fråga"}).json()["id"]
-    client.post(f"{chat_url}/replies/{agent_id}")
+    lines = client.post(f"{chat_url}/replies/{agent_id}").text.splitlines()
+    entry = {"author": agent_id, "name": "Örjan", "text": "hej"}
+    assert [json.loads(line) for line in lines] == [{"text": "h"}, {"text": "ej"}, {"entry": entry}]
     client.put(f"/api/agents/{agent_id}", json=SETTINGS | {"temperature": 1.5, "thinking": True})
     client.post(f"{chat_url}/messages", json={"text": "fråga"})
     client.post(f"{chat_url}/replies/{agent_id}")
@@ -72,14 +77,41 @@ def test_chats_are_separate_and_latest_comes_first(client, tmp_path):
 
 
 def test_question_is_kept_when_the_model_fails(client, monkeypatch):
-    def broken(model, messages):
+    async def broken(model, messages):
+        yield "halvt"
         raise httpx.ConnectError("nere")
 
-    monkeypatch.setattr("mooha.models.ChatModel.chat", broken)
+    monkeypatch.setattr("mooha.models.ChatModel.stream", broken)
     agent_id = client.post("/api/agents", json=SETTINGS).json()["id"]
     chat_id = client.post("/api/chats", json={"text": "fråga"}).json()["id"]
-    assert client.post(f"/api/chats/{chat_id}/replies/{agent_id}").status_code == 502
+    lines = client.post(f"/api/chats/{chat_id}/replies/{agent_id}").text.splitlines()
+    assert "Ollama" in json.loads(lines[-1])["error"]
     assert [e["text"] for e in client.get(f"/api/chats/{chat_id}").json()] == ["fråga"]
+
+
+@pytest.mark.parametrize("written, saved", [("halvt", ["fråga", "halvt"]), ("", ["fråga"])])
+def test_stop_keeps_what_was_written(client, monkeypatch, written, saved):
+    async def slow(model, messages):
+        if written:
+            yield written
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr("mooha.models.ChatModel.stream", slow)
+    agent_id = client.post("/api/agents", json=SETTINGS).json()["id"]
+    chat_url = "/api/chats/" + client.post("/api/chats", json={"text": "fråga"}).json()["id"]
+
+    async def run():
+        transport = httpx.ASGITransport(server.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
+            answer = asyncio.create_task(http.post(f"{chat_url}/replies/{agent_id}"))
+            await asyncio.sleep(0.1)
+            assert (await http.post(f"{chat_url}/replies/{agent_id}")).status_code == 409
+            await http.post(f"{chat_url}/stop")
+            await asyncio.wait_for(answer, 5)
+
+    asyncio.run(run())
+    assert [e["text"] for e in client.get(chat_url).json()] == saved
+    assert not server.running
 
 
 def test_broken_chat_file_does_not_hide_the_others(client, tmp_path):

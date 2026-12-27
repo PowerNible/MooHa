@@ -1,3 +1,6 @@
+import json
+from collections.abc import AsyncIterator
+
 import httpx
 
 OLLAMA_URL = "http://localhost:11434/v1"
@@ -18,14 +21,33 @@ class ChatModel:
         self.thinking = thinking
         self.base_url = base_url
 
-    def chat(self, messages: list[dict]) -> str:
-        """Skicka hela samtalet och returnera modellens svar."""
-        body = {"model": self.name, "messages": messages, "temperature": self.temperature}
+    async def stream(self, messages: list[dict]) -> AsyncIterator[str]:
+        """Skicka hela samtalet och ge tillbaka svaret bit för bit."""
+        body = {
+            "model": self.name,
+            "messages": messages,
+            "temperature": self.temperature,
+            "stream": True,
+        }
         if not self.thinking:
             body["reasoning_effort"] = "none"
-        response = httpx.post(f"{self.base_url}/chat/completions", json=body, timeout=600)
-        response.raise_for_status()
-        return response.json()["choices"][0]["message"]["content"]
+        timeout = httpx.Timeout(600, connect=10)
+        async with (
+            httpx.AsyncClient(timeout=timeout) as client,
+            client.stream("POST", f"{self.base_url}/chat/completions", json=body) as response,
+        ):
+            response.raise_for_status()
+            async for line in response.aiter_lines():
+                data = line.removeprefix("data:").strip()
+                if not line.startswith("data:") or data == "[DONE]":
+                    continue
+                chunk = json.loads(data)
+                if error := chunk.get("error"):  # felet kom efter att svaret hade börjat
+                    message = error.get("message") if isinstance(error, dict) else error
+                    raise httpx.RemoteProtocolError(str(message))
+                for choice in chunk.get("choices") or []:
+                    if text := choice["delta"].get("content"):
+                        yield text
 
 
 def list_models(base_url: str = OLLAMA_URL) -> list[str]:

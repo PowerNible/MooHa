@@ -1,4 +1,5 @@
 import tomllib
+from collections.abc import AsyncIterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -37,8 +38,8 @@ class Agent:
         self.config = config
         self.model = model
 
-    def answer(self, messages: list[dict], in_group: bool = False) -> str:
-        """Svara på ett samtal och returnera agentens slutsvar."""
+    def answer(self, messages: list[dict], in_group: bool = False) -> AsyncIterator[str]:
+        """Svara på ett samtal och ge tillbaka svaret bit för bit."""
         prompt = self.config.system_prompt
         if in_group:
             prompt += (
@@ -46,7 +47,7 @@ class Agent:
                 f"hakparentes. Du är {self.config.name}. Svara bara för dig själv och skriv "
                 "inte ditt eget namn först."
             )
-        return self.model.chat([{"role": "system", "content": prompt}, *messages])
+        return self.model.stream([{"role": "system", "content": prompt}, *messages])
 
 
 def make_agent(config: AgentConfig) -> Agent:

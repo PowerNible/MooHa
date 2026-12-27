@@ -9,6 +9,7 @@ A small, modular harness for running AI agents on your own computer. Give each a
 - **Local models** through [Ollama](https://ollama.com). Your chats stay on your computer.
 - **Agents you define yourself:** role, model, temperature, and whether the model should think before answering.
 - **Several agents in one chat.** They answer in the order you pick them, and each one sees what the others wrote.
+- **Replies appear as they are written,** and you can stop them at any time. What was written so far is kept.
 - **Saved chats.** Open an earlier chat from the sidebar and carry on.
 - **Desktop app, web interface and terminal chat** built on the same code.
 
@@ -110,7 +111,6 @@ The GUI depends on the core, never the other way around. A model only knows the 
 ## Roadmap
 
 - [ ] Tools, starting with reading files from a chosen folder
-- [ ] Show replies while they are being written
 - [ ] Test tasks for comparing agents and models
 - [ ] Ready-made `.exe` to download
 

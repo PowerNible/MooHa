@@ -1,3 +1,4 @@
+import asyncio
 import sys
 from pathlib import Path
 
@@ -14,7 +15,7 @@ def main():
     config = load_config(path)
     agent = make_agent(config)
     chat = Chat()
-    print(f"{config.name} ({config.model}). Skriv exit för att avsluta.")
+    print(f"{config.name} ({config.model}). Skriv exit för att avsluta. Ctrl+C stoppar ett svar.")
 
     while True:
         text = input("Du: ").strip()
@@ -24,8 +25,11 @@ def main():
             continue
         chat.add_user(text)
         try:
-            print(f"AI: {chat.ask(path.stem, agent).text}")
+            print("AI: ", end="", flush=True)
+            asyncio.run(chat.ask(path.stem, agent, lambda piece: print(piece, end="", flush=True)))
+            print()
         except httpx.HTTPError as error:
+            print()
             print(explain_error(error, config.model))
 
 

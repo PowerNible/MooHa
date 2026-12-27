@@ -37,7 +37,7 @@ function make(tag, className, content) {
   return node;
 }
 
-async function api(path, method = "GET", body) {
+async function request(path, method, body) {
   const options = { method };
   if (body) {
     options.headers = { "Content-Type": "application/json" };
@@ -46,9 +46,13 @@ async function api(path, method = "GET", body) {
   let response;
   try { response = await fetch(path, options); }
   catch { throw new Error("Når inte MooHa. Är servern igång?"); }
+  if (response.ok) return response;
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Något gick fel.");
-  return data;
+  throw new Error(typeof data.detail === "string" ? data.detail : "Något gick fel.");
+}
+
+async function api(path, method = "GET", body) {
+  return (await request(path, method, body)).json().catch(() => ({}));
 }
 
 /* ---------- Samtalet ---------- */
@@ -134,10 +138,39 @@ function showEntry(entry) {
   }
   const node = make("article");
   node.append(make("div", "name", entry.name), format(entry.text.trim() || "(tomt svar)"));
+  return add(node);
+}
+
+// Ett svar som växer medan det skrivs.
+function showGrowing(name) {
+  const node = make("article"), body = make("div", "body");
+  let content = "", frame = 0, scrolled;
+  node.setAttribute("aria-busy", "true");  // skärmläsare väntar tills svaret är klart
+  node.append(make("div", "name", name), body);
   add(node);
-  // Börja läsa svaret uppifrån om det är längre än fönstret.
-  if (node.offsetHeight > log.clientHeight) node.scrollIntoView();
-  return node;
+  scrolled = log.scrollTop;
+
+  function draw() {
+    frame = 0;
+    // Bara det som har ändrats byts ut, så att markerad text ovanför ligger kvar.
+    const fresh = [...format(content.trim() || "(tomt svar)").children];
+    fresh.forEach((block, i) => {
+      const old = body.children[i];
+      if (!old) body.append(block);
+      else if (!old.isEqualNode(block)) old.replaceWith(block);
+    });
+    while (body.children.length > fresh.length) body.lastChild.remove();
+    // Följ med nedåt tills svaret fyller fönstret, men aldrig om man själv har rullat.
+    if (Math.abs(log.scrollTop - scrolled) > 2) return;
+    const top = log.scrollTop + node.getBoundingClientRect().top - log.getBoundingClientRect().top;
+    log.scrollTop = Math.min(top, log.scrollHeight);
+    scrolled = log.scrollTop;
+  }
+  return {
+    write(piece) { content += piece; frame ||= requestAnimationFrame(draw); },
+    finish() { cancelAnimationFrame(frame); draw(); node.removeAttribute("aria-busy"); },
+    remove() { cancelAnimationFrame(frame); node.remove(); },
+  };
 }
 
 function showWaiting(name) {
@@ -229,18 +262,48 @@ function updateChats() {
   }));
 }
 
+const stopReply = () => api(`${chatUrl(current)}/stop`, "POST").catch(() => {});
+
+// Hämtar ett svar och visar det medan det skrivs.
+async function streamReply(id) {
+  const name = byId(id)?.name ?? "Agent";
+  const done = showWaiting(name);
+  let growing = null, last = null;
+  try {
+    const response = await request(`${chatUrl(current)}/replies/${encodeURIComponent(id)}`, "POST");
+    if (stopping) stopReply();  // knappen kan ha tryckts innan servern hade börjat
+    const reader = response.body.getReader(), decoder = new TextDecoder();
+    let rest = "";
+    while (true) {
+      const { value, done: ended } = await reader.read().catch(() => ({ done: true }));
+      if (ended) break;
+      const lines = (rest + decoder.decode(value, { stream: true })).split("\n");
+      rest = lines.pop();
+      for (const line of lines) {
+        last = JSON.parse(line);
+        if (!last.text) continue;
+        if (!growing) { done(); growing = showGrowing(name); }
+        growing.write(last.text);
+      }
+    }
+    if (last?.error) throw new Error(last.error);
+    if (last?.entry) growing ? growing.finish() : showEntry(last.entry);
+    else if (stopping) growing?.remove();
+    else throw new Error("Svaret avbröts.");
+  } catch (error) {
+    growing?.remove();
+    throw error;
+  } finally { done(); }
+}
+
 // Agenterna svarar en i taget, så att nästa hinner se svaret före.
 async function runAgents(queue) {
   setRunning(true);
   while (queue.length && !stopping) {
-    const done = showWaiting(byId(queue[0])?.name ?? "Agent");
     try {
-      const entry = await api(`${chatUrl(current)}/replies/${encodeURIComponent(queue[0])}`, "POST");
-      done();
-      showEntry(entry);
+      await streamReply(queue[0]);
       queue = queue.slice(1);
     } catch (error) {
-      done();
       const left = queue;
       showError(error.message, () => { if (!running) runAgents(left); });
       break;
@@ -284,7 +347,11 @@ text.addEventListener("keydown", event => {
   }
 });
 el("form").addEventListener("click", event => { if (!event.target.closest("button")) text.focus(); });
-el("stop").addEventListener("click", () => { stopping = true; el("stop").disabled = true; });
+el("stop").addEventListener("click", () => {
+  stopping = true;
+  el("stop").disabled = true;
+  if (current) stopReply();
+});
 el("reset").addEventListener("click", newChat);
 
 /* ---------- Agentlistan ---------- */
