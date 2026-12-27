@@ -1,23 +1,17 @@
 <!DOCTYPE html>
-<html lang="en">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MooHa</title><link rel="icon" href="/icon.svg">
-<link rel="stylesheet" href="/style.css">
-<script src="/app.js" defer></script>
-<aside>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MooHa</title><link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script>
+<fieldset id="side" role="complementary" aria-label="Agents and chats">
   <h1><img src="/icon.svg" alt="" width="30" height="30">MooHa</h1>
   <h2 class="label">Agents</h2><ul id="agents"></ul>
   <button id="new" type="button">+ New agent</button>
   <h2 id="chats-label" class="label" hidden>Chats</h2><ul id="chats" aria-labelledby="chats-label"></ul>
-</aside>
+</fieldset>
 <section id="chat" class="fresh">
-  <header><button id="reset" class="plain" type="button">New chat</button></header>
-  <main id="log" aria-live="polite"></main>
+  <header><button id="reset" class="plain" type="button">New chat</button></header><main id="log" aria-live="polite"></main>
   <h2 id="greeting">What shall we do?</h2>
   <form id="form">
-    <textarea id="text" rows="1" aria-label="Message" placeholder="Write a message"></textarea>
-    <p id="order"></p>
+    <textarea id="text" rows="1" aria-label="Message" placeholder="Write a message"></textarea><p id="order"></p>
     <button id="send" class="round" aria-label="Send"><svg viewBox="0 0 20 20"><path d="M10 16V4.5M5 9.5l5-5 5 5"/></svg></button>
     <button id="stop" class="round" type="button" title="Stop the reply" hidden><svg viewBox="0 0 20 20"><path d="M7 7h6v6H7z"/></svg></button>
   </form>
