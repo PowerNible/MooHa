@@ -1,281 +1,131 @@
+"""Webbservern bakom fönstret. Allt körs i en tråd, så två ändringar kan aldrig krocka."""
 import asyncio
 import json
 import re
 import unicodedata
-from dataclasses import asdict, replace
 from datetime import datetime
+from itertools import count
 from pathlib import Path
-from threading import Lock
-from typing import Annotated
 
-import httpx
 import uvicorn
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel, Field, StringConstraints
+from starlette.applications import Starlette
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.responses import JSONResponse, Response, StreamingResponse
+from starlette.routing import Route
 
-from mooha.agent import AgentConfig, load_config, make_agent, save_config
-from mooha.chat import Chat, load_chat, save_chat
-from mooha.models import explain_error, list_models
-from mooha.tools import READ_TOOLS
+from mooha.core import Agent, list_models, load_chat, load_title, reply, save_chat, user_entry
+from mooha.tools import TOOLS, Problem, require
 
-AGENTS_DIR = Path("agents")
-CHATS_DIR = Path("chats")
-GUI_DIR = Path(__file__).parent
-FRESH = {"Cache-Control": "no-cache"}  # så att ändringar syns när sidan laddas om
-
-app = FastAPI()
-# Bara anrop till den egna datorn släpps in, inte från andra webbplatser.
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
-
-lock = Lock()  # en ändring av filerna i taget
+HOME = Path()  # här ligger mapparna med agenter och samtal
+SUFFIX = {"agents": ".toml", "chats": ".json"}
+# Typerna anges här, eftersom Windows ibland gissar fel för .js.
+PAGES = {"index.html": "text/html", "style.css": "text/css", "app.js": "text/javascript", "icon.svg": "image/svg+xml"}
+OPTIONS = {"ws": "none", "lifespan": "off", "access_log": False}  # sådant som MooHa inte använder
 running: dict[str, asyncio.Task] = {}  # svaren som skrivs just nu, efter samtalets id
 
-Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+def find(kind: str, id: str) -> Path:
+    path = HOME / kind / (id + SUFFIX[kind])
+    # Är id mer än ett filnamn skulle det kunna peka utanför mappen.
+    found = path.name == id + SUFFIX[kind] and path.is_file()
+    require(found, "Agenten finns inte." if kind == "agents" else "Samtalet finns inte.")
+    return path
 
+def unused(kind: str, base: str) -> Path:
+    """En ledig fil: base, base-2, base-3 och så vidare."""
+    (HOME / kind).mkdir(parents=True, exist_ok=True)
+    names = (base + (f"-{number}" if number > 1 else "") + SUFFIX[kind] for number in count(1))
+    return next(path for name in names if not (path := HOME / kind / name).exists())
 
-class Message(BaseModel):
-    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-
-
-class Settings(BaseModel):
-    """Det som går att ändra om en agent i fönstret."""
-
-    name: Name
-    model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-    system_prompt: str
-    temperature: float = Field(ge=0, le=2)
-    thinking: bool = False
-    folder: str = ""
-
-
-def apply(settings: Settings, config: AgentConfig) -> AgentConfig:
-    """Lägg in inställningarna och behåll det som inte syns i fönstret, till exempel max_steps."""
-    # Windows sätter citattecken runt en sökväg som kopieras i Utforskaren.
-    folder = settings.folder.strip().strip('"')
-    if folder:
-        path = Path(folder).expanduser()
-        if not path.is_absolute() or not path.is_dir():
-            raise HTTPException(400, "Mappen finns inte. Ange hela sökvägen.")
-        folder = str(path)
-    tools = config.tools or (READ_TOOLS if folder else [])
-    return replace(config, **settings.model_dump() | {"folder": folder, "tools": tools})
-
-
-def agent_files() -> dict[str, Path]:
-    return {path.stem: path for path in sorted(AGENTS_DIR.glob("*.toml"))}
-
-
-def find_file(agent_id: str) -> Path:
-    # Slår upp bland filer som finns, så att ett id aldrig kan peka utanför mappen.
-    files = agent_files()
-    if agent_id not in files:
-        raise HTTPException(404, "Agenten finns inte.")
-    return files[agent_id]
-
-
-def new_id(name: str) -> str:
-    """Gör ett ledigt filnamn av agentens namn: "Min kritiker" blir "agent-min-kritiker"."""
-    ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
-    slug = re.sub(r"[^a-z0-9]+", "-", ascii_name.lower()).strip("-")
-    # Prefixet undviker namn som Windows reserverar, till exempel "con".
-    base = f"agent-{slug}" if slug else "agent"
-    agent_id, number = base, 2
-    while agent_id in agent_files():
-        agent_id, number = f"{base}-{number}", number + 1
-    return agent_id
-
-
-def chat_files() -> dict[str, Path]:
-    return {path.stem: path for path in CHATS_DIR.glob("*.json")}
-
-
-def find_chat(chat_id: str) -> Path:
-    files = chat_files()
-    if chat_id not in files:
-        raise HTTPException(404, "Samtalet finns inte.")
-    return files[chat_id]
-
-
-def open_chat(path: Path) -> Chat:
-    try:
-        return load_chat(path)
-    except (OSError, ValueError, KeyError, TypeError):
-        raise HTTPException(500, "Samtalet går inte att läsa.")
-
-
-def new_chat_id() -> str:
-    """Tiden då samtalet började, till exempel "2026-01-31-154502"."""
-    base = datetime.now().strftime("%Y-%m-%d-%H%M%S")
-    chat_id, number = base, 2
-    while chat_id in chat_files():
-        chat_id, number = f"{base}-{number}", number + 1
-    return chat_id
-
-
-@app.get("/")
-def page():
-    return FileResponse(GUI_DIR / "index.html", headers=FRESH)
-
-
-@app.get("/style.css")
-def style():
-    return FileResponse(GUI_DIR / "style.css", headers=FRESH)
-
-
-@app.get("/icon.svg")
-def icon():
-    return FileResponse(GUI_DIR / "icon.svg", media_type="image/svg+xml", headers=FRESH)
-
-
-@app.get("/app.js")
-def script():
-    # Typen sätts här, eftersom Windows ibland gissar fel för .js.
-    return FileResponse(GUI_DIR / "app.js", media_type="text/javascript", headers=FRESH)
-
-
-@app.get("/api/models")
-def models():
-    try:
-        return list_models()
-    except httpx.HTTPError as error:
-        raise HTTPException(502, explain_error(error, ""))
-
-
-@app.get("/api/agents")
-def list_agents():
-    return [{"id": agent_id, **asdict(load_config(path))} for agent_id, path in agent_files().items()]
-
-
-@app.post("/api/agents")
-def create_agent(settings: Settings):
-    with lock:
-        config = apply(settings, AgentConfig("", "", "", []))
-        AGENTS_DIR.mkdir(exist_ok=True)
-        agent_id = new_id(settings.name)
-        save_config(config, AGENTS_DIR / f"{agent_id}.toml")
-        return {"id": agent_id}
-
-
-@app.put("/api/agents/{agent_id}")
-def update_agent(agent_id: str, settings: Settings):
-    with lock:
-        path = find_file(agent_id)
-        save_config(apply(settings, load_config(path)), path)
-        return {"id": agent_id}
-
-
-@app.delete("/api/agents/{agent_id}")
-def delete_agent(agent_id: str):
-    with lock:
-        find_file(agent_id).unlink()
-
-
-@app.get("/api/chats")
-def list_chats():
-    """Sparade samtal, det senast använda först."""
-    found = []
-    for chat_id, path in chat_files().items():
+# Funktionerna som fönstret kan anropa. Argumenten kommer som JSON.
+async def get_all():
+    """Alla agenter, och sparade samtal med det senast använda först."""
+    agents, chats = [{"id": path.stem, **vars(Agent.load(path))} for path in sorted((HOME / "agents").glob("*.toml"))], []
+    for path in (HOME / "chats").glob("*.json"):
         try:
-            found.append((path.stat().st_mtime_ns, chat_id, load_chat(path).title))
+            chats.append((changed := path.stat().st_mtime_ns, path.stem, load_title(path, changed)))
         except (OSError, ValueError, KeyError, TypeError):
-            continue  # en trasig eller nyss borttagen fil ska inte dölja de andra
-    return [{"id": chat_id, "title": title} for _, chat_id, title in sorted(found, reverse=True)]
+            continue  # en trasig fil ska inte dölja de andra
+    return {"agents": agents, "chats": [{"id": id, "title": title} for _, id, title in sorted(chats, reverse=True)]}
 
+async def save_agent(id=None, **given):
+    """Spara en ny eller ändrad agent. Det som inte syns i fönstret, till exempel max_steps, behålls."""
+    agent = Agent.load(find("agents", id)) if id else Agent("", "", "", [])
+    agent.name, agent.model, agent.system_prompt = given["name"].strip(), given["model"].strip(), given["system_prompt"]
+    agent.temperature, agent.thinking = float(given["temperature"]), bool(given.get("thinking"))
+    require(0 < len(agent.name) <= 60 and agent.model and 0 <= agent.temperature <= 2, "Kontrollera namn, modell och temperatur.")
+    # Windows sätter citattecken runt en sökväg som kopieras i Utforskaren.
+    agent.folder = given.get("folder", "").strip().strip('"')
+    if agent.folder:
+        folder = Path(agent.folder).expanduser()
+        require(folder.is_absolute() and folder.is_dir(), "Mappen finns inte. Ange hela sökvägen.")
+        agent.folder, agent.tools = str(folder), agent.tools or list(TOOLS)
+    # "Min kritiker" blir agent-min-kritiker. Prefixet undviker namn som Windows reserverar, till exempel con.
+    plain = unicodedata.normalize("NFKD", f"agent {agent.name}").encode("ascii", "ignore").decode().lower()
+    path = find("agents", id) if id else unused("agents", re.sub(r"[^a-z0-9]+", "-", plain).strip("-"))
+    agent.save(path)
+    return path.stem
 
-@app.post("/api/chats")
-def create_chat(message: Message):
-    """Samtalet skapas med sitt första inlägg, så att det aldrig sparas tomma samtal."""
-    with lock:
-        CHATS_DIR.mkdir(parents=True, exist_ok=True)
-        chat, chat_id = Chat(), new_chat_id()
-        entry = chat.add_user(message.text)
-        save_chat(chat, CHATS_DIR / f"{chat_id}.json")
-        return {"id": chat_id, "entry": asdict(entry)}
+async def send(text, id=None):
+    """Lägg till ett meddelande. Utan id skapas ett nytt samtal, så att det aldrig sparas tomma samtal."""
+    require(text.strip(), "Meddelandet är tomt.")
+    path = find("chats", id) if id else unused("chats", datetime.now().strftime("%Y-%m-%d-%H%M%S"))
+    entry = user_entry(text.strip())
+    save_chat([*(load_chat(path) if id else []), entry], path)
+    return {"id": path.stem, "entry": entry}
 
+async def get_chat(id):
+    return load_chat(find("chats", id))
 
-@app.get("/api/chats/{chat_id}")
-def get_chat(chat_id: str):
-    return [asdict(entry) for entry in open_chat(find_chat(chat_id)).entries]
+async def delete(kind, id):
+    find(kind, id).unlink()
 
+async def stop(id):  # det som hann skrivas sparas
+    if task := running.get(id):
+        task.cancel()
 
-@app.post("/api/chats/{chat_id}/messages")
-def add_message(chat_id: str, message: Message):
-    with lock:
-        path = find_chat(chat_id)
-        chat = open_chat(path)
-        entry = chat.add_user(message.text)
-        save_chat(chat, path)
-        return {"id": chat_id, "entry": asdict(entry)}
-
-
-@app.post("/api/chats/{chat_id}/replies/{agent_id}")
-async def reply(chat_id: str, agent_id: str):
-    """Låt en agent svara. Fönstret anropar detta en gång per agent, i tur och ordning.
-
-    Svaret är en JSON-rad per händelse: först många {"text": ...} och
-    {"step": ...}, och sist {"entry": ...} eller {"error": ...}.
-    """
-    if chat_id in running:
-        raise HTTPException(409, "En agent svarar redan i samtalet.")
-    chat = open_chat(find_chat(chat_id))
-    # Filen läses varje gång, så ändrade inställningar gäller direkt.
-    config = load_config(find_file(agent_id))
+async def answer(id, agent_id):
+    """Låt en agent svara. Ger en JSON-rad per händelse: "text" och "step", och sist "entry" eller "error"."""
+    require(id not in running, "En agent svarar redan i samtalet.")
+    chat, agent = load_chat(find("chats", id)), Agent.load(find("agents", agent_id))
     events: asyncio.Queue[dict | None] = asyncio.Queue()
-
-    async def answer():
+    async def write():
         try:
-            entry = await chat.ask(
-                agent_id,
-                make_agent(config),
-                on_text=lambda piece: events.put_nowait({"text": piece}),
-                on_step=lambda step: events.put_nowait({"step": step}),
-            )
-        except httpx.HTTPError as error:
-            events.put_nowait({"error": explain_error(error, config.model)})
-            return
-        if entry:
-            with lock:
-                # Läses om, eftersom samtalet kan ha ändrats i ett annat fönster.
-                path = find_chat(chat_id)
-                latest = open_chat(path)
-                latest.entries.append(entry)
-                save_chat(latest, path)
-        events.put_nowait({"entry": asdict(entry) if entry else None})
-
-    def finished(_):
-        del running[chat_id]
-        events.put_nowait(None)
-
+            if entry := await reply(chat, agent_id, agent, events.put_nowait):
+                path = find("chats", id)
+                save_chat([*load_chat(path), entry], path)  # läses om, för det kan ha ändrats i ett annat fönster
+            events.put_nowait({"entry": entry})
+        except Problem as error:
+            events.put_nowait({"error": str(error)})
     async def lines():
         try:
             while (event := await events.get()) is not None:
                 yield json.dumps(event) + "\n"
         finally:
             task.cancel()  # fönstret stängdes, så ingen väntar på resten
-
-    task = running[chat_id] = asyncio.create_task(answer())
-    task.add_done_callback(finished)
+    task = running[id] = asyncio.create_task(write())
+    task.add_done_callback(lambda _: (running.pop(id), events.put_nowait(None)))
     return StreamingResponse(lines(), media_type="application/x-ndjson")
 
+ACTIONS = {action.__name__: action for action in (list_models, get_all, save_agent, send, get_chat, delete, stop, answer)}
 
-@app.post("/api/chats/{chat_id}/stop")
-async def stop(chat_id: str):
-    """Avbryt svaret som skrivs. Det som hann skrivas sparas."""
-    if task := running.get(chat_id):
-        task.cancel()
+async def api(request):
+    # En annan webbplats kan inte skicka JSON hit utan att webbläsaren frågar först.
+    require(request.headers.get("content-type") == "application/json", "Skicka JSON.")
+    result = await ACTIONS[request.path_params["action"]](**await request.json())
+    return result if isinstance(result, Response) else JSONResponse(result)
 
+async def page(request):
+    name = request.path_params.get("name", "index.html")
+    # no-cache gör att ändringar syns när sidan laddas om.
+    return Response((Path(__file__).parent / name).read_bytes(), 200, {"Cache-Control": "no-cache"}, PAGES[name])
 
-@app.delete("/api/chats/{chat_id}")
-def delete_chat(chat_id: str):
-    with lock:
-        find_chat(chat_id).unlink()
+def refuse(_, error):
+    return JSONResponse(str(error) if isinstance(error, Problem) else "Något är fel i anropet.", 400)
 
-
-def main():
-    uvicorn.run(app, host="127.0.0.1", port=8000)
-
+errors = dict.fromkeys((Problem, ValueError, KeyError, TypeError, AttributeError, Exception), refuse)
+app = Starlette(False, [Route("/api/{action}", api, methods=["POST"]), Route("/", page), Route("/{name}", page)], exception_handlers=errors)
+# Bara anrop till den egna datorn släpps in, inte från andra webbplatser.
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 
 if __name__ == "__main__":
-    main()
+    uvicorn.run(app, host="127.0.0.1", port=8000, **OPTIONS)

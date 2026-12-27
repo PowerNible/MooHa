@@ -1,75 +1,39 @@
 <!DOCTYPE html>
 <html lang="sv">
-<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MooHa</title>
-<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<title>MooHa</title><link rel="icon" href="/icon.svg">
 <link rel="stylesheet" href="/style.css">
-</head>
-<body>
+<script src="/app.js" defer></script>
 <aside>
   <h1><img src="/icon.svg" alt="" width="30" height="30">MooHa</h1>
-  <h2 class="label">Agenter</h2>
-  <ul id="agents"></ul>
-  <button id="new" type="button">
-    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
-    Ny agent
-  </button>
-  <h2 id="chats-label" class="label">Samtal</h2>
-  <ul id="chats" aria-labelledby="chats-label"></ul>
+  <h2 class="label">Agenter</h2><ul id="agents"></ul>
+  <button id="new" type="button">+ Ny agent</button>
+  <h2 id="chats-label" class="label" hidden>Samtal</h2><ul id="chats" aria-labelledby="chats-label"></ul>
 </aside>
-
 <section id="chat" class="fresh">
-  <header>
-    <button id="reset" class="plain" type="button">Nytt samtal</button>
-  </header>
+  <header><button id="reset" class="plain" type="button">Nytt samtal</button></header>
   <main id="log" aria-live="polite"></main>
   <h2 id="greeting">Vad ska vi göra?</h2>
   <form id="form">
     <textarea id="text" rows="1" aria-label="Meddelande" placeholder="Skriv ett meddelande"></textarea>
-    <div class="tools">
-      <p id="order"></p>
-      <button id="send" class="round" aria-label="Skicka">
-        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4.5M5 9.5l5-5 5 5"/></svg>
-      </button>
-      <button id="stop" class="round" type="button" aria-label="Stoppa svaret" title="Stoppa svaret" hidden>
-        <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="5.5" y="5.5" width="9" height="9" rx="2"/></svg>
-      </button>
-    </div>
+    <p id="order"></p>
+    <button id="send" class="round" aria-label="Skicka"><svg viewBox="0 0 20 20"><path d="M10 16V4.5M5 9.5l5-5 5 5"/></svg></button>
+    <button id="stop" class="round" type="button" title="Stoppa svaret" hidden><svg viewBox="0 0 20 20"><path d="M7 7h6v6H7z"/></svg></button>
   </form>
   <p id="tip" class="caption">Välj flera agenter till vänster om du vill att de ska svara efter varandra.</p>
 </section>
-
-<dialog id="dialog" aria-labelledby="title">
-  <form id="settings">
-    <div class="bar">
-      <button id="cancel" class="plain" type="button">Avbryt</button>
-      <h2 id="title"></h2>
-      <button id="save" class="plain strong">Spara</button>
-    </div>
+<dialog id="dialog" aria-labelledby="title"><form id="settings">
+    <button id="cancel" class="plain" type="button">Avbryt</button> <h2 id="title"></h2> <button id="save" class="plain">Spara</button>
     <p id="problem" class="error" role="alert"></p>
-    <div class="group">
-      <label class="row">Namn <input id="name" required maxlength="60" autocomplete="off" placeholder="Till exempel Kritiker"></label>
-      <label class="row">Modell <select id="model" required></select></label>
-    </div>
-    <div class="group">
-      <label class="row">Mall <select id="template"></select></label>
-      <label class="stack">Roll <textarea id="prompt" rows="5" placeholder="Beskriv vem agenten är och hur den ska svara"></textarea></label>
-    </div>
-    <div class="group">
-      <label class="stack"><span class="split">Temperatur <output id="shown"></output></span>
-        <input id="temperature" type="range" min="0" max="2" step="0.1"></label>
-      <label class="row">Tänk före svar <input id="thinking" class="switch" type="checkbox" role="switch"></label>
-    </div>
+    <div class="group"><label>Namn <input name="name" required maxlength="60" autocomplete="off" placeholder="Till exempel Kritiker"></label>
+      <label>Modell <select name="model" required></select></label></div>
+    <div class="group"><label>Mall <select name="template"></select></label>
+      <label class="stack">Roll <textarea name="system_prompt" rows="5" placeholder="Beskriv vem agenten är och hur den ska svara"></textarea></label></div>
+    <div class="group"><label>Temperatur <input name="temperature" type="range" min="0" max="2" step="0.1"><output id="shown"></output></label>
+      <label>Tänk före svar <input name="thinking" type="checkbox" role="switch"></label></div>
     <p class="caption">Låg temperatur ger jämnare svar, hög ger mer varierade. Tänkande kan ge bättre svar på svåra frågor men tar mycket längre tid.</p>
-    <div class="group">
-      <div class="row"><label for="folder">Mapp</label> <input id="folder" autocomplete="off" spellcheck="false" placeholder="Ingen"><button id="pick-folder" class="plain" type="button" hidden>Välj</button></div>
-    </div>
+    <label class="group">Mapp <input name="folder" autocomplete="off" spellcheck="false" placeholder="Ingen"><button id="pick-folder" class="plain" type="button">Välj</button></label>
     <p class="caption">Agenten kan läsa alla filer i mappen och dess undermappar, men aldrig ändra dem.</p>
-    <button id="remove" class="group danger" type="button">Ta bort agent</button>
-  </form>
-</dialog>
-<script src="/app.js"></script>
-</body>
-</html>
+    <button id="remove" class="group error" type="button">Ta bort agent</button>
+</form></dialog>

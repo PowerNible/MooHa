@@ -1,140 +1,114 @@
 import asyncio
 import json
 import os
+import sys
+from types import SimpleNamespace
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
+from starlette.testclient import TestClient
 
-from mooha.agent import AgentConfig, load_config, save_config
+from mooha import core
+from mooha.core import Agent, Problem
 from mooha.gui import server
 
-SETTINGS = {"name": "Örjan", "model": "m1", "system_prompt": 'Rad 1\n"åäö" \\', "temperature": 0.2}
+sys.modules.setdefault("webview", SimpleNamespace())  # testerna öppnar inget fönster
+from mooha.gui.app import open_socket, use_folder  # noqa: E402
 
+SETTINGS = {"name": "Örjan", "model": "m1", "system_prompt": "Hej", "temperature": 0.2}
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(server, "AGENTS_DIR", tmp_path)
-    monkeypatch.setattr(server, "CHATS_DIR", tmp_path / "chats")
-    return TestClient(server.app, base_url="http://localhost")
+def call(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "HOME", tmp_path)
+    client = TestClient(server.app, base_url="http://localhost")
+    def call(action, status=200, **given):
+        response = client.post(f"/api/{action}", json=given)
+        assert response.status_code == status
+        return [json.loads(line) for line in response.text.splitlines()] if action == "answer" else response.json()
+    call.client = client
+    return call
 
+def test_agents_are_files(call, tmp_path):
+    first, second = call("save_agent", **SETTINGS), call("save_agent", **SETTINGS)
+    assert (first, second) == ("agent-orjan", "agent-orjan-2")
+    Agent("a", "m1", "gammal", ["read_file"], max_steps=3).save(tmp_path / "agents/a.toml")
+    call("save_agent", id="a", **SETTINGS)
+    assert Agent.load(tmp_path / "agents/a.toml") == Agent("Örjan", "m1", "Hej", ["read_file"], 3, 0.2)
+    call("delete", kind="agents", id="a")
+    assert [agent["id"] for agent in call("get_all")["agents"]] == [second, first]
+    # En agent med mapp får verktyg.
+    id = call("save_agent", **SETTINGS, folder=f'"{tmp_path}"')
+    agent = Agent.load(tmp_path / f"agents/{id}.toml")
+    assert (agent.folder, agent.tools) == (str(tmp_path), ["list_files", "read_file"])
 
-def test_create_agent_saves_a_file(client, tmp_path):
-    agent_id = client.post("/api/agents", json=SETTINGS).json()["id"]
-    config = load_config(tmp_path / f"{agent_id}.toml")
-    assert config.system_prompt == SETTINGS["system_prompt"]
-    assert config.temperature == 0.2
+@pytest.mark.parametrize("change", [
+    {"temperature": 3}, {"temperature": "x"}, {"name": "  "}, {"model": ""}, {"folder": "agents"}, {"folder": "/saknas"},
+    {"id": "../a"}, {"id": "saknas"}])  # fmt: skip
+def test_bad_settings_are_rejected(call, change):
+    call("save_agent", 400, **SETTINGS | change)
+    assert call("get_all")["agents"] == []
 
+def test_chats_are_separate_and_latest_comes_first(call, tmp_path):
+    first, second = (call("send", text=text)["id"] for text in ("ett", "två"))
+    (tmp_path / "chats/trasig.json").write_text("{")
+    os.utime(tmp_path / f"chats/{first}.json", (1, 1))
+    assert [chat["title"] for chat in call("get_all")["chats"]] == ["två", "ett"]
+    os.utime(tmp_path / f"chats/{second}.json", (2, 2))
+    call("send", text="mer", id=first)
+    assert [chat["title"] for chat in call("get_all")["chats"]] == ["ett", "två"]
+    assert [len(call("get_chat", id=id)) for id in (first, second)] == [2, 1]
+    call("delete", kind="chats", id=first)
+    for id in (first, "trasig"):
+        call("get_chat", 400, id=id)
+    call("send", 400, text="  ")
 
-def test_same_name_does_not_overwrite(client):
-    first = client.post("/api/agents", json=SETTINGS).json()["id"]
-    second = client.post("/api/agents", json=SETTINGS).json()["id"]
-    assert first != second
-
-
-def test_update_keeps_hidden_fields(client, tmp_path):
-    save_config(AgentConfig("a", "m1", "gammal", ["read_file"], max_steps=3), tmp_path / "a.toml")
-    assert client.put("/api/agents/a", json=SETTINGS).status_code == 200
-    config = load_config(tmp_path / "a.toml")
-    assert (config.tools, config.max_steps) == (["read_file"], 3)
-    assert config.system_prompt == SETTINGS["system_prompt"]
-
-
-def test_folder_gives_the_agent_tools(client, tmp_path):
-    agent_id = client.post("/api/agents", json=SETTINGS | {"folder": f'"{tmp_path}"'}).json()["id"]
-    config = load_config(tmp_path / f"{agent_id}.toml")
-    assert (config.folder, config.tools) == (str(tmp_path), ["list_files", "read_file"])
-    for bad in (str(tmp_path / "saknas"), "agents"):
-        assert client.put(f"/api/agents/{agent_id}", json=SETTINGS | {"folder": bad}).status_code == 400
-
-
-def test_reply_uses_saved_settings(client, monkeypatch):
-    seen = []
-
-    async def fake_chat(model, messages, tools=None):
-        seen.append((model.name, model.temperature, model.thinking))
-        yield "h"
-        yield "ej"
-
-    monkeypatch.setattr("mooha.models.ChatModel.stream", fake_chat)
-    agent_id = client.post("/api/agents", json=SETTINGS).json()["id"]
-    chat_url = "/api/chats/" + client.post("/api/chats", json={"text": "fråga"}).json()["id"]
-    lines = client.post(f"{chat_url}/replies/{agent_id}").text.splitlines()
-    entry = {"author": agent_id, "name": "Örjan", "text": "hej", "steps": []}
-    assert [json.loads(line) for line in lines] == [{"text": "h"}, {"text": "ej"}, {"entry": entry}]
-    client.put(f"/api/agents/{agent_id}", json=SETTINGS | {"temperature": 1.5, "thinking": True})
-    client.post(f"{chat_url}/messages", json={"text": "fråga"})
-    client.post(f"{chat_url}/replies/{agent_id}")
-
-    assert seen == [("m1", 0.2, False), ("m1", 1.5, True)]
-    assert [e["text"] for e in client.get(chat_url).json()] == ["fråga", "hej", "fråga", "hej"]
-
-
-def test_chats_are_separate_and_latest_comes_first(client, tmp_path):
-    first, second = (client.post("/api/chats", json={"text": t}).json()["id"] for t in ("ett", "två"))
-    os.utime(tmp_path / "chats" / f"{first}.json", (1, 1))
-    assert [c["title"] for c in client.get("/api/chats").json()] == ["två", "ett"]
-    os.utime(tmp_path / "chats" / f"{second}.json", (2, 2))
-    client.post(f"/api/chats/{first}/messages", json={"text": "mer"})
-    assert [c["title"] for c in client.get("/api/chats").json()] == ["ett", "två"]
-    assert len(client.get(f"/api/chats/{second}").json()) == 1
-
-    client.delete(f"/api/chats/{first}")
-    assert client.get(f"/api/chats/{first}").status_code == 404
-    assert [c["id"] for c in client.get("/api/chats").json()] == [second]
-
-
-def test_question_is_kept_when_the_model_fails(client, monkeypatch):
-    async def broken(model, messages, tools=None):
-        yield "halvt"
-        raise httpx.ConnectError("nere")
-
-    monkeypatch.setattr("mooha.models.ChatModel.stream", broken)
-    agent_id = client.post("/api/agents", json=SETTINGS).json()["id"]
-    chat_id = client.post("/api/chats", json={"text": "fråga"}).json()["id"]
-    lines = client.post(f"/api/chats/{chat_id}/replies/{agent_id}").text.splitlines()
-    assert "Ollama" in json.loads(lines[-1])["error"]
-    assert [e["text"] for e in client.get(f"/api/chats/{chat_id}").json()] == ["fråga"]
-
+def test_answer(call, monkeypatch):
+    async def stream(agent, messages, tools):
+        yield f"{agent.temperature}"
+        if agent.thinking:
+            raise Problem("nere")
+    monkeypatch.setattr(core, "stream", stream)
+    agent_id, id = call("save_agent", **SETTINGS), call("send", text="fråga")["id"]
+    entry = {"author": agent_id, "name": "Örjan", "text": "0.2", "steps": []}
+    assert call("answer", id=id, agent_id=agent_id) == [{"text": "0.2"}, {"entry": entry}]
+    call("save_agent", id=agent_id, **SETTINGS | {"temperature": 1.5, "thinking": True})  # gäller direkt
+    assert call("answer", id=id, agent_id=agent_id) == [{"text": "1.5"}, {"error": "nere"}]
+    assert [entry["text"] for entry in call("get_chat", id=id)] == ["fråga", "0.2"]
 
 @pytest.mark.parametrize("written, saved", [("halvt", ["fråga", "halvt"]), ("", ["fråga"])])
-def test_stop_keeps_what_was_written(client, monkeypatch, written, saved):
-    async def slow(model, messages, tools=None):
-        if written:
-            yield written
+def test_stop_keeps_what_was_written(call, monkeypatch, written, saved):
+    async def stream(agent, messages, tools):
+        yield written
         await asyncio.sleep(60)
-
-    monkeypatch.setattr("mooha.models.ChatModel.stream", slow)
-    agent_id = client.post("/api/agents", json=SETTINGS).json()["id"]
-    chat_url = "/api/chats/" + client.post("/api/chats", json={"text": "fråga"}).json()["id"]
-
-    async def run():
+    async def run(given):
         transport = httpx.ASGITransport(server.app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as http:
-            answer = asyncio.create_task(http.post(f"{chat_url}/replies/{agent_id}"))
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost/api") as http:
+            answer = asyncio.create_task(http.post("/answer", json=given))
             await asyncio.sleep(0.1)
-            assert (await http.post(f"{chat_url}/replies/{agent_id}")).status_code == 409
-            await http.post(f"{chat_url}/stop")
+            assert (await http.post("/answer", json=given)).status_code == 400  # bara en i taget
+            await http.post("/stop", json={"id": given["id"]})
             await asyncio.wait_for(answer, 5)
-
-    asyncio.run(run())
-    assert [e["text"] for e in client.get(chat_url).json()] == saved
+    monkeypatch.setattr(core, "stream", stream)
+    id = call("send", text="fråga")["id"]
+    asyncio.run(run({"id": id, "agent_id": call("save_agent", **SETTINGS)}))
+    assert [entry["text"] for entry in call("get_chat", id=id)] == saved
     assert not server.running
 
+def test_other_sites_are_kept_out(call):
+    body = json.dumps({"text": "hej"})
+    assert call.client.post("/api/send", content=body, headers={"content-type": "text/plain"}).status_code == 400
+    assert call.client.post("/api/send", content=body, headers={"content-type": "application/json", "host": "ond.se"}).status_code == 400
+    assert call.client.get("/server.py").status_code == 400
+    assert call.client.get("/app.js").headers["content-type"].startswith("text/javascript")
+    assert call("get_all")["chats"] == []
 
-def test_broken_chat_file_does_not_hide_the_others(client, tmp_path):
-    client.post("/api/chats", json={"text": "hel"})
-    (tmp_path / "chats" / "trasig.json").write_text("{")
-    assert [c["title"] for c in client.get("/api/chats").json()] == ["hel"]
-    assert client.get("/api/chats/trasig").status_code == 500
-
-
-def test_delete_agent(client):
-    agent_id = client.post("/api/agents", json=SETTINGS).json()["id"]
-    assert client.delete(f"/api/agents/{agent_id}").status_code == 200
-    assert client.get("/api/agents").json() == []
-
-
-@pytest.mark.parametrize("change", [{"temperature": 3}, {"name": "  "}, {"model": ""}])
-def test_bad_settings_are_rejected(client, change):
-    assert client.post("/api/agents", json=SETTINGS | change).status_code == 422
+def test_desktop_app(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "HOME", None)
+    (tmp_path / "start").mkdir()
+    (tmp_path / "start/a.toml").write_text("start")
+    use_folder(tmp_path / "hem", tmp_path / "start")
+    (tmp_path / "hem/agents/a.toml").write_text("ändrad", encoding="utf-8")
+    use_folder(tmp_path / "hem", tmp_path / "start")  # startagenten läggs bara in en gång
+    assert (server.HOME / "agents/a.toml").read_text(encoding="utf-8") == "ändrad"
+    with open_socket() as first, open_socket() as second:
+        assert first.getsockname()[1] != second.getsockname()[1]

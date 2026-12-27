@@ -5,495 +5,250 @@ const TEMPLATES = {
   "Idéspruta": ["Du kommer med många olika idéer, även ovanliga. Håll varje idé till en eller två meningar. Svara på svenska.", 1],
   "Sammanfattare": ["Du väger ihop det som sagts i samtalet till ett kort slutsvar. Lyft fram vad deltagarna är oense om. Svara på svenska.", 0.3],
 };
-const STORAGE = "mooha-order";
-const OPEN_CHAT = "mooha-chat";
-const el = id => document.getElementById(id);
-const log = el("log"), text = el("text"), dialog = el("dialog");
 
-let agents = [];
-let order = readOrder();  // id för agenterna som svarar, i turordning
-let chats = [];
-let current = null;       // id för det öppna samtalet, eller null innan det första inlägget
-let opening = null;       // samtalet som senast klickades på, tills det har lästs in
-let editing = null;       // agenten som ändras, eller null när en ny skapas
-let running = false;
-let stopping = false;
-
-const byId = id => agents.find(a => a.id === id);
-const agentUrl = id => `/api/agents/${encodeURIComponent(id)}`;
-const chatUrl = id => `/api/chats/${encodeURIComponent(id)}`;
-
-function readOrder() {
-  try { return JSON.parse(localStorage.getItem(STORAGE)) ?? []; } catch { return []; }
-}
-function saveOrder() {
-  try { localStorage.setItem(STORAGE, JSON.stringify(order)); } catch { /* valet gäller ändå tills sidan stängs */ }
-}
-
-function make(tag, className, content) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (content !== undefined) node.textContent = content;
-  return node;
-}
-
-async function request(path, method, body) {
-  const options = { method };
-  if (body) {
-    options.headers = { "Content-Type": "application/json" };
-    options.body = JSON.stringify(body);
-  }
-  let response;
-  try { response = await fetch(path, options); }
-  catch { throw new Error("Når inte MooHa. Är servern igång?"); }
+const $ = id => document.getElementById(id);
+const log = $("log"), text = $("text"), dialog = $("dialog"), fields = $("settings").elements;
+// Minnet kan vara avstängt i webbläsaren. Då gäller valen tills sidan stängs.
+const recall = (place, key) => { try { return JSON.parse(window[place].getItem(key)); } catch { return null; } };
+const remember = (place, key, value) => { try { window[place].setItem(key, JSON.stringify(value)); } catch { /* går bra ändå */ } };
+let agents = [], chats = [], running = false, stopping = false;
+let order = recall("localStorage", "mooha-order") ?? [];  // id för agenterna som svarar, i turordning
+let current = null, editing = null;  // det öppna samtalets id och agenten som ändras, eller null för nya
+const byId = id => agents.find(agent => agent.id === id);
+const put = (home, ...nodes) => { home.append(...nodes); return home; };
+const make = (tag, props, ...children) => put(Object.assign(document.createElement(tag), props), ...children);
+const button = (label, onclick, props) => make("button", { type: "button", className: "plain", onclick, ...props }, label);
+async function request(action, given = {}) {  // anropar en funktion i server.py
+  const options = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(given) };
+  const response = await fetch(`/api/${action}`, options).catch(() => ({ json: () => "Når inte MooHa. Är servern igång?" }));
   if (response.ok) return response;
-  const data = await response.json().catch(() => ({}));
-  throw new Error(typeof data.detail === "string" ? data.detail : "Något gick fel.");
+  throw new Error(await response.json());
 }
-
-async function api(path, method = "GET", body) {
-  return (await request(path, method, body)).json().catch(() => ({}));
-}
-
-/* ---------- Samtalet ---------- */
+const api = async (action, given) => (await request(action, given)).json();
+const showProblem = message => { $("problem").textContent = message; };
+const attempt = (action, report = showError) => action().catch(error => report(error.message));
 
 // Visar den enklaste markdownen. Allt läggs in som text, aldrig som HTML.
-function inline(target, content) {
-  for (const piece of content.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/)) {
-    if (/^`.+`$/.test(piece)) target.append(make("code", "", piece.slice(1, -1)));
-    else if (/^\*\*.+\*\*$/.test(piece)) target.append(make("strong", "", piece.slice(2, -2)));
-    else target.append(piece);
+const inline = (tag, content) => make(tag, {}, ...content.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/).map(piece =>
+  /^`.+`$/.test(piece) ? make("code", {}, piece.slice(1, -1))
+    : /^\*\*.+\*\*$/.test(piece) ? make("strong", {}, piece.slice(2, -2)) : piece));
+function codeBlock(language, code) {
+  const say = label => { copy.textContent = label; setTimeout(() => { copy.textContent = "Kopiera"; }, 1500); };
+  const copy = button("Kopiera", () => navigator.clipboard.writeText(code.textContent).then(() => say("Kopierat"), () => say("Gick inte att kopiera")));
+  return make("div", { className: "code" }, make("div", {}, language || "kod", copy), make("pre", {}, code));
+}
+// Ger en funktion som skriver mer text i body. Bara nya rader tolkas, så långa svar går lika fort som korta.
+function writer(body) {
+  let open = null;  // stycket, listan eller koden som nästa rad kan höra till
+  let rest = "", undo = () => {};  // sista raden kan växa, så den görs om varje gång
+  const add = (node, home = body) => { home.append(node); return node; };
+  const start = (node, inner = node) => { open = inner; return add(node); };
+  function addLine(line) {
+    const kind = open?.localName, fence = line.match(/^\s*```([^`]*)$/), heading = line.match(/^#{1,6}\s+(.+)/);
+    const item = line.match(/^\s*(?:[-*+]|(\d+)[.)])\s+(.+)/), list = item?.[1] ? "ol" : "ul";
+    if (kind === "code" && !(fence && !fence[1].trim())) return add(new Text((open.firstChild ? "\n" : "") + line), open);
+    const code = make("code");
+    if (kind === "code" || (kind === "p" && !line.trim())) open = null;
+    else if (fence) return start(codeBlock(fence[1].trim(), code), code);
+    else if (heading) return start(inline("h3", heading[1]));
+    else if (item && kind === list) return add(inline("li", item[2]), open);
+    else if (item) return start(make(list, item[1] && { start: item[1] }, inline("li", item[2])));
+    else if (kind === "p") return add(inline("span", "\n" + line), open);
+    else if (line.trim()) return start(make("p", {}, inline("span", line)));
   }
-  return target;
-}
-
-function codeBlock(language, content) {
-  const copy = make("button", "plain", "Kopiera");
-  copy.type = "button";
-  copy.addEventListener("click", async () => {
-    try { await navigator.clipboard.writeText(content); copy.textContent = "Kopierat"; }
-    catch { copy.textContent = "Gick inte att kopiera"; }
-    setTimeout(() => { copy.textContent = "Kopiera"; }, 1500);
-  });
-  const bar = make("div"), pre = make("pre"), box = make("div", "code");
-  bar.append(make("span", "", language || "kod"), copy);
-  pre.append(make("code", "", content));
-  box.append(bar, pre);
-  return box;
-}
-
-function format(content) {
-  const body = make("div", "body");
-  let list = null, paragraph = null;
-  // Udda delar är språket och koden i ett kodblock.
-  content.split(/^[ \t]*```([^\n`]*)\n([\s\S]*?)(?:^[ \t]*```[ \t]*$|$(?![\s\S]))/m).forEach((part, i, parts) => {
-    if (i % 3 === 1) return;
-    if (i % 3 === 2) {
-      list = paragraph = null;
-      body.append(codeBlock(parts[i - 1].trim(), part.trimEnd()));
-      return;
-    }
-    for (const line of part.split("\n")) {
-      const heading = line.match(/^#{1,6}\s+(.+)/);
-      const item = line.match(/^\s*(?:([-*+])|(\d+)[.)])\s+(.+)/);
-      if (!line.trim()) {
-        paragraph = null;
-      } else if (heading) {
-        list = paragraph = null;
-        body.append(inline(make("h3"), heading[1]));
-      } else if (item) {
-        const tag = item[1] ? "ul" : "ol";
-        paragraph = null;
-        if (list?.localName !== tag) {
-          list = make(tag);
-          if (item[2]) list.start = Number(item[2]);
-          body.append(list);
-        }
-        list.append(inline(make("li"), item[3]));
-      } else if (paragraph) {
-        paragraph.append("\n");
-        inline(paragraph, line);
-      } else {
-        list = null;
-        paragraph = inline(make("p"), line);
-        body.append(paragraph);
-      }
-    }
-  });
-  return body;
-}
-
-function add(node) {
-  el("chat").classList.remove("fresh");
-  log.append(node);
-  log.scrollTop = log.scrollHeight;
-  return node;
-}
-
-function showEntry(entry) {
-  if (entry.author === "user") {
-    const node = make("div", "user");
-    node.append(make("div", "", entry.text));
-    return add(node);
-  }
-  const node = make("article");
-  const steps = make("ul", "steps");
-  steps.append(...(entry.steps ?? []).map(step => make("li", "", step)));
-  node.append(make("div", "name", entry.name), steps, format(entry.text.trim() || "(tomt svar)"));
-  return add(node);
-}
-
-// Ett svar som växer medan det skrivs.
-function showGrowing(name) {
-  const node = make("article"), steps = make("ul", "steps"), body = make("div", "body");
-  let content = "", frame = 0, scrolled;
-  node.setAttribute("aria-busy", "true");  // skärmläsare väntar tills svaret är klart
-  node.append(make("div", "name", name), steps, body);
-  add(node);
-  scrolled = log.scrollTop;
-
-  function draw(finished) {
-    frame = 0;
-    // Bara det som har ändrats byts ut, så att markerad text ovanför ligger kvar.
-    const fresh = [...format(content.trim() || (finished === true ? "(tomt svar)" : "")).children];
-    fresh.forEach((block, i) => {
-      const old = body.children[i];
-      if (!old) body.append(block);
-      else if (!old.isEqualNode(block)) old.replaceWith(block);
-    });
-    while (body.children.length > fresh.length) body.lastChild.remove();
-    // Följ med nedåt tills svaret fyller fönstret, men aldrig om man själv har rullat.
-    if (Math.abs(log.scrollTop - scrolled) > 2) return;
-    const top = log.scrollTop + node.getBoundingClientRect().top - log.getBoundingClientRect().top;
-    log.scrollTop = Math.min(top, log.scrollHeight);
-    scrolled = log.scrollTop;
-  }
-  return {
-    write(piece) { content += piece; frame ||= requestAnimationFrame(draw); },
-    step(done) { steps.append(make("li", "", done)); frame ||= requestAnimationFrame(draw); },
-    finish() { cancelAnimationFrame(frame); draw(true); node.removeAttribute("aria-busy"); },
-    remove() { cancelAnimationFrame(frame); node.remove(); },
+  return more => {
+    undo();
+    const lines = (rest + more).split("\n"), next = lines.pop();
+    lines.forEach(addLine);
+    const before = open, last = next && addLine(next);
+    [rest, undo] = [next, () => { if (last) last.remove(); open = before; }];
   };
 }
-
-function showWaiting(name) {
-  const node = make("div", "waiting", `${name} skriver`);
-  const began = Date.now();
-  const timer = setInterval(() => {
-    node.textContent = `${name} skriver, ${Math.round((Date.now() - began) / 1000)} s`;
-  }, 1000);
-  add(node);
-  return {
-    show() { log.append(node); },
-    hide() { node.remove(); },
-    end() { clearInterval(timer); node.remove(); },
-  };
+function addReply(name, steps = [], content = "") {
+  const list = make("ul", { className: "steps" }, ...steps.map(step => make("li", {}, step)));
+  const body = make("div", { className: "body" }), write = writer(body);
+  write(content);
+  return { node: make("article", {}, make("div", { className: "name" }, name), list, body), list, write };
 }
-
+const showEntry = ({ author, name, text, steps }) => author === "user"
+  ? make("div", { className: "user" }, make("div", {}, text)) : addReply(name, steps, text.trim() || "(tomt svar)").node;
+const scrollTo = node => { log.scrollTop = node.offsetTop; return log.scrollTop; };  // så långt ned det går, men toppen syns
+function show(...nodes) {
+  $("chat").classList.remove("fresh");
+  log.append(...nodes);
+  return scrollTo(nodes.at(-1));
+}
 function showError(message, retry) {
-  const node = make("p", "error", message + " ");
-  if (retry) {
-    const button = make("button", "plain", "Försök igen");
-    button.type = "button";
-    button.addEventListener("click", () => { node.remove(); retry(); });
-    node.append(button);
-  }
-  add(node);
+  const node = make("p", { className: "error" }, message + " ");
+  show(retry ? put(node, button("Försök igen", () => { node.remove(); retry(); })) : node);
 }
-
-function showEmpty() {
+function setCurrent(id, entries) {
+  remember("sessionStorage", "mooha-chat", current = id);  // minns samtalet när sidan laddas om, men inte vid omstart
+  update();
+  if (!entries) return;
   log.replaceChildren();
-  el("chat").classList.add("fresh");
-}
-
-function setCurrent(id) {
-  current = id;
-  opening = null;
-  // Minns samtalet när sidan laddas om, men inte när programmet startas på nytt.
-  try { id ? sessionStorage.setItem(OPEN_CHAT, id) : sessionStorage.removeItem(OPEN_CHAT); } catch { /* går bra ändå */ }
-  updateChats();
-}
-
-function newChat() {
-  setCurrent(null);
-  showEmpty();
+  $("chat").classList.add("fresh");
+  if (entries.length) show(...entries.map(showEntry));
   text.focus();
 }
+// Hinner ett meddelande skickas medan samtalet läses in byts det inte.
+const openChat = id => attempt(() => api("get_chat", { id }).then(entries => running || setCurrent(id, entries)));
+const removeChat = (id, title) => confirm(`Ta bort samtalet "${title}"?`) && attempt(async () => {
+  await api("delete", { kind: "chats", id });
+  if (current === id) setCurrent(null, []);
+  await load();
+});
+const stopReply = () => api("stop", { id: current }).catch(() => {});
 
-async function openChat(id) {
-  opening = id;
+// Hämtar ett svar och visar det medan det skrivs. Varje rad från servern är en händelse.
+async function fetchReply(id) {
+  const reply = addReply(byId(id)?.name ?? "Agent"), waiting = make("p", { className: "waiting" }, "Skriver"), began = Date.now();
+  const clock = setInterval(() => { waiting.textContent = `Skriver, ${Math.round((Date.now() - began) / 1000)} s`; }, 1000);
+  let scrolled = show(Object.assign(put(reply.node, waiting), { ariaBusy: "true" }));  // skärmläsare väntar tills allt är klart
+  let last = {}, rest = "", unwritten = "", timer = 0;
+  const draw = () => {
+    // Följ med nedåt tills svaret fyller fönstret, men aldrig om man själv har rullat.
+    const follow = Math.abs(log.scrollTop - scrolled) < 3;
+    waiting.hidden = !last.step;  // efter ett steg tänker modellen vidare
+    reply.write(unwritten);
+    [timer, unwritten] = [0, ""];
+    if (follow) scrolled = scrollTo(reply.node);
+  };
   try {
-    const entries = await api(chatUrl(id));
-    if (opening !== id || running) return;  // något annat hann hända under tiden
-    setCurrent(id);
-    showEmpty();
-    entries.forEach(showEntry);
-    text.focus();
-  } catch (error) { if (opening === id) showError(error.message); }
-}
-
-async function removeChat(chat) {
-  if (!confirm(`Ta bort samtalet "${chat.title}"?`)) return;
-  try {
-    await api(chatUrl(chat.id), "DELETE");
-    if (opening === chat.id) opening = null;
-    if (current === chat.id) newChat();
-  } catch (error) { showError(error.message); }
-  await loadChats();
-}
-
-async function loadChats() {
-  try { chats = await api("/api/chats"); }
-  catch (error) { return showError(error.message); }
-  updateChats();
-}
-
-function updateChats() {
-  el("chats-label").hidden = !chats.length;
-  el("chats").replaceChildren(...chats.map(chat => {
-    const open = make("button", "open", chat.title);
-    open.type = "button";
-    open.title = chat.title;
-    open.disabled = running;
-    open.addEventListener("click", () => openChat(chat.id));
-    const remove = make("button", "edit");
-    remove.type = "button";
-    remove.disabled = running;
-    remove.setAttribute("aria-label", `Ta bort samtalet ${chat.title}`);
-    remove.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15"/></svg>';
-    remove.addEventListener("click", () => removeChat(chat));
-    const item = make("li");
-    if (chat.id === current) item.setAttribute("aria-current", "true");
-    item.append(open, remove);
-    return item;
-  }));
-}
-
-const stopReply = () => api(`${chatUrl(current)}/stop`, "POST").catch(() => {});
-
-// Hämtar ett svar och visar det medan det skrivs.
-async function streamReply(id) {
-  const name = byId(id)?.name ?? "Agent";
-  const waiting = showWaiting(name);
-  let growing = null, last = null;
-  try {
-    const response = await request(`${chatUrl(current)}/replies/${encodeURIComponent(id)}`, "POST");
+    const response = await request("answer", { id: current, agent_id: id });
     if (stopping) stopReply();  // knappen kan ha tryckts innan servern hade börjat
-    const reader = response.body.getReader(), decoder = new TextDecoder();
-    let rest = "";
-    while (true) {
-      const { value, done: ended } = await reader.read().catch(() => ({ done: true }));
-      if (ended) break;
-      const lines = (rest + decoder.decode(value, { stream: true })).split("\n");
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    for (let part; !(part = await reader.read().catch(() => ({ done: true }))).done;) {
+      const lines = (rest + part.value).split("\n");
       rest = lines.pop();
       for (const line of lines) {
         last = JSON.parse(line);
-        if (!last.text && !last.step) continue;
-        if (!growing) { waiting.hide(); growing = showGrowing(name); }
-        if (last.text) { waiting.hide(); growing.write(last.text); }
-        else { waiting.show(); growing.step(last.step); }  // efter ett steg tänker modellen vidare
+        if (last.step) reply.list.append(make("li", {}, last.step));
+        unwritten += last.text ?? "";
+        timer ||= setTimeout(draw, 50);  // 20 gånger i sekunden räcker för ögat
       }
     }
-    if (last?.error) throw new Error(last.error);
-    if (last?.entry) growing ? growing.finish() : showEntry(last.entry);
-    else if (stopping) growing?.remove();
-    else throw new Error("Svaret avbröts.");
-  } catch (error) {
-    growing?.remove();
-    throw error;
-  } finally { waiting.end(); }
+    if (!last.entry && !stopping) throw new Error(last.error ?? "Svaret avbröts.");
+    if (last.entry && !last.entry.text.trim()) unwritten = "(tomt svar)";
+    draw();
+  } finally {
+    [timer, clock].forEach(clearTimeout);
+    waiting.remove();
+    reply.node.ariaBusy = null;
+    if (!last.entry) reply.node.remove();
+  }
 }
-
 // Agenterna svarar en i taget, så att nästa hinner se svaret före.
 async function runAgents(queue) {
   setRunning(true);
-  while (queue.length && !stopping) {
-    try {
-      await streamReply(queue[0]);
-      queue = queue.slice(1);
-    } catch (error) {
-      const left = queue;
-      showError(error.message, () => { if (!running) runAgents(left); });
-      break;
-    }
-  }
+  try {
+    for (; queue.length && !stopping; queue = queue.slice(1)) await fetchReply(queue[0]);
+  } catch (error) { showError(error.message, () => runAgents(queue)); }
   setRunning(false);
   text.focus();
 }
-
 function setRunning(on) {
-  running = on;
-  stopping = false;
-  el("send").hidden = on;
-  el("stop").hidden = !on;
-  el("stop").disabled = false;
+  running = $("send").hidden = on;
+  stopping = $("stop").disabled = false;
+  $("stop").hidden = !on;
   update();
 }
-
-el("form").addEventListener("submit", async event => {
+$("form").onsubmit = event => {
   event.preventDefault();
   const content = text.value.trim();
   if (!content || running || !order.length) return;
   log.querySelectorAll(".error").forEach(node => node.remove());
   setRunning(true);
-  try {
-    const sent = await api(current ? `${chatUrl(current)}/messages` : "/api/chats", "POST", { text: content });
-    setCurrent(sent.id);
-    showEntry(sent.entry);
+  attempt(async () => {
+    const { id, entry } = await api("send", { text: content, id: current });
+    setCurrent(id);
+    show(showEntry(entry));
     text.value = "";
-  } catch (error) {
-    setRunning(false);
-    return showError(error.message);
-  }
-  loadChats();
-  runAgents([...order]);
-});
-text.addEventListener("keydown", event => {
-  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-    event.preventDefault();
-    el("form").requestSubmit();
-  }
-});
-el("form").addEventListener("click", event => { if (!event.target.closest("button")) text.focus(); });
-el("stop").addEventListener("click", () => {
-  stopping = true;
-  el("stop").disabled = true;
-  if (current) stopReply();
-});
-el("reset").addEventListener("click", newChat);
-
-/* ---------- Agentlistan ---------- */
+    load();
+    runAgents(order);
+  }, message => { setRunning(false); showError(message); });
+};
+text.onkeydown = event => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); $("form").requestSubmit(); }
+};
+$("form").onclick = event => { if (!event.target.closest("button")) text.focus(); };
+$("stop").onclick = () => { stopping = $("stop").disabled = true; stopReply(); };
+$("reset").onclick = () => setCurrent(null, []);
 
 function update() {
-  updateChats();
-  el("order").textContent = order.map(id => byId(id).name).join(" → ") || "Välj en agent till vänster";
-  el("send").disabled = !order.length;
-  el("reset").disabled = el("new").disabled = running;
-  el("agents").replaceChildren(...agents.map(a => {
-    const position = order.indexOf(a.id) + 1;
-    const pick = make("button", "pick");
-    pick.type = "button";
-    pick.dataset.id = a.id;
-    pick.disabled = running;
-    pick.title = position ? "Ta bort från samtalet" : "Lägg till i samtalet";
-    pick.setAttribute("role", "checkbox");
-    pick.setAttribute("aria-checked", position > 0);
-    const who = make("span", "who");
-    who.append(make("span", "", a.name), make("small", "", a.model));
-    pick.append(make("span", "mark", position || ""), who);
-    pick.addEventListener("click", () => {
-      order = position ? order.filter(id => id !== a.id) : [...order, a.id];
-      saveOrder();
-      update();
-      el("agents").querySelector(`[data-id="${CSS.escape(a.id)}"]`).focus();
-    });
-    const edit = make("button", "edit");
-    edit.type = "button";
-    edit.disabled = running;
-    edit.setAttribute("aria-label", `Inställningar för ${a.name}`);
-    edit.innerHTML = '<svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="4" cy="10" r="1.7"/><circle cx="10" cy="10" r="1.7"/><circle cx="16" cy="10" r="1.7"/></svg>';
-    edit.addEventListener("click", () => openSettings(a));
-    const item = make("li");
-    item.append(pick, edit);
-    return item;
+  const focused = document.activeElement?.id;
+  $("order").textContent = order.map(id => byId(id)?.name).join(" → ") || "Välj en agent till vänster";
+  $("send").disabled = !order.length;
+  $("reset").disabled = $("new").disabled = running;
+  $("chats-label").hidden = !chats.length;
+  const row = (main, icon, ariaLabel, onclick) =>
+    make("li", {}, Object.assign(main, { disabled: running }), button(icon, onclick, { className: "edit", disabled: running, ariaLabel }));
+  $("agents").replaceChildren(...agents.map(agent => {
+    const { id, name, model } = agent, position = order.indexOf(id) + 1, who = make("span", { className: "who" }, name, make("br"), make("small", {}, model));
+    const pick = button(make("span", { className: "mark" }, position || ""),
+      () => setOrder(position ? order.filter(other => other !== id) : [...order, id]), { id: `pick-${id}`, className: "pick" });
+    Object.assign(pick, { role: "checkbox", ariaChecked: position > 0, title: position ? "Ta bort från samtalet" : "Lägg till i samtalet" });
+    return row(put(pick, who), "⋯", `Inställningar för ${name}`, () => openSettings(agent));
   }));
+  $("chats").replaceChildren(...chats.map(({ id, title }) => {
+    const open = button(title, () => openChat(id), { id: `open-${id}`, className: "open", title, ariaCurrent: id === current });
+    return row(open, "×", `Ta bort samtalet ${title}`, () => removeChat(id, title));
+  }));
+  $(focused)?.focus();  // knapparna är nya, så fokus måste flyttas till den som ersatte den gamla
 }
-
-async function loadAgents() {
-  try { agents = await api("/api/agents"); }
-  catch { return showError("Kunde inte läsa agenterna. Kontrollera filerna i agents/."); }
-  order = order.filter(byId);
-  if (!order.length && agents.length) order = [agents.find(a => a.id === "assistent")?.id ?? agents[0].id];
-  saveOrder();
+function setOrder(ids) {
+  remember("localStorage", "mooha-order", order = ids);
   update();
 }
-
-/* ---------- Inställningar ---------- */
-
-function setTemperature(value) {
-  el("temperature").value = value;
-  el("shown").textContent = Number(value).toLocaleString("sv", { minimumFractionDigits: 1 });
-}
-
-async function openSettings(target) {
-  editing = target;
-  el("title").textContent = target ? "Inställningar" : "Ny agent";
-  el("name").value = target?.name ?? "";
-  el("prompt").value = target?.system_prompt ?? "";
-  el("thinking").checked = target?.thinking ?? false;
-  setTemperature(target?.temperature ?? 0.7);
-  el("folder").value = target?.folder ?? "";
-  el("pick-folder").hidden = !window.pywebview;  // finns bara i det egna fönstret, inte i en webbläsare
-  el("template").value = "";
-  el("problem").textContent = "";
-  el("remove").hidden = !target;
-
-  const wanted = target?.model ?? byId(order[0])?.model;
-  const model = el("model");
-  model.replaceChildren(...(wanted ? [new Option(wanted, wanted)] : []));
-  dialog.showModal();
-  try {
-    const installed = await api("/api/models");
-    const names = wanted && !installed.includes(wanted) ? [wanted, ...installed] : installed;
-    model.replaceChildren(...names.map(n => new Option(installed.includes(n) ? n : `${n} (inte installerad)`, n)));
-    if (wanted) model.value = wanted;
-    if (!names.length) el("problem").textContent = "Inga modeller är installerade i Ollama.";
-  } catch (error) { el("problem").textContent = error.message; }
-}
-
-el("template").append(new Option("Välj", ""), ...Object.keys(TEMPLATES).map(t => new Option(t, t)));
-el("template").addEventListener("change", event => {
-  const template = TEMPLATES[event.target.value];
-  if (!template) return;
-  el("prompt").value = template[0];
-  setTemperature(template[1]);
-  if (!el("name").value) el("name").value = event.target.value;
-});
-el("temperature").addEventListener("input", event => setTemperature(event.target.value));
-
-el("pick-folder").addEventListener("click", async () => {
-  try {
-    const folder = await window.pywebview.api.pick_folder();
-    if (folder) el("folder").value = folder;
-  } catch { el("problem").textContent = "Kunde inte öppna mappväljaren. Skriv in sökvägen i stället."; }
+const load = () => attempt(async () => {
+  ({ agents, chats } = await api("get_all"));
+  const kept = order.filter(byId);
+  setOrder(kept.length || !agents.length ? kept : [(byId("assistent") ?? agents[0]).id]);
 });
 
-el("settings").addEventListener("submit", async event => {
-  event.preventDefault();
-  el("save").disabled = true;
-  const body = {
-    name: el("name").value,
-    model: el("model").value,
-    system_prompt: el("prompt").value,
-    temperature: Number(el("temperature").value),
-    thinking: el("thinking").checked,
-    folder: el("folder").value,
+function fill(values) {
+  for (const key in values) if (fields[key]) fields[key][key === "thinking" ? "checked" : "value"] = values[key];
+  $("shown").textContent = Number(fields.temperature.value).toLocaleString("sv", { minimumFractionDigits: 1 });
+}
+function openSettings(agent) {
+  editing = agent;
+  const wanted = (agent ?? byId(order[0]))?.model;
+  const setModels = (names, note = "") => {
+    const missing = wanted && !names.includes(wanted) ? [new Option(wanted + note, wanted)] : [];
+    fields.model.replaceChildren(...missing, ...names.map(name => new Option(name, name, false, name === wanted)));
   };
-  try {
-    if (editing) await api(agentUrl(editing.id), "PUT", body);
-    else order.push((await api("/api/agents", "POST", body)).id);
-    await loadAgents();
-    dialog.close();
-  } catch (error) { el("problem").textContent = error.message; }
-  el("save").disabled = false;
-});
-el("remove").addEventListener("click", async () => {
-  if (!confirm(`Ta bort ${editing.name}? Agentens fil raderas.`)) return;
-  try {
-    await api(agentUrl(editing.id), "DELETE");
-    await loadAgents();
-    dialog.close();
-  } catch (error) { el("problem").textContent = error.message; }
-});
-el("new").addEventListener("click", () => openSettings(null));
-el("cancel").addEventListener("click", () => dialog.close());
-
-async function start() {
-  await loadAgents();
-  await loadChats();
-  let last = null;
-  try { last = sessionStorage.getItem(OPEN_CHAT); } catch { /* börja med ett nytt samtal */ }
-  if (!current && !running && chats.some(chat => chat.id === last)) await openChat(last);
-  text.focus();
+  setModels([]);
+  fill({ name: "", system_prompt: "", folder: "", temperature: 0.7, thinking: false, template: "", ...agent });
+  $("title").textContent = agent ? "Inställningar" : "Ny agent";
+  [$("remove").hidden, $("pick-folder").hidden] = [!agent, !window.pywebview];  // pywebview finns bara i det egna fönstret
+  showProblem("");
+  dialog.showModal();
+  attempt(() => api("list_models").then(installed => {
+    setModels(installed, " (inte installerad)");
+    if (!installed.length) showProblem("Inga modeller är installerade i Ollama.");
+  }), showProblem);
 }
-start();
+// Sparar eller tar bort, och stänger rutan om det gick bra. Knappen spärras så att inget sparas två gånger.
+function finish(action) {
+  $("save").disabled = true;
+  attempt(async () => { await action(); await load(); dialog.close(); }, showProblem).then(() => { $("save").disabled = false; });
+}
+fields.template.append(new Option("Välj", ""), ...Object.keys(TEMPLATES).map(name => new Option(name)));
+fields.template.onchange = () => {
+  const [system_prompt, temperature] = TEMPLATES[fields.template.value] ?? [];
+  if (system_prompt) fill({ system_prompt, temperature, name: fields.name.value || fields.template.value });
+};
+fields.temperature.oninput = () => fill({});
+$("pick-folder").onclick = () => attempt(async () => fill({ folder: await window.pywebview.api.pick_folder() ?? fields.folder.value }),
+  () => showProblem("Kunde inte öppna mappväljaren. Skriv in sökvägen i stället."));
+$("settings").onsubmit = event => {
+  event.preventDefault();
+  const saved = api("save_agent", { id: editing?.id, ...Object.fromEntries(new FormData($("settings"))) });
+  finish(async () => { const id = await saved; if (!editing) order.push(id); });
+};
+$("remove").onclick = () => confirm(`Ta bort ${editing.name}? Filen raderas.`) && finish(() => api("delete", { kind: "agents", id: editing.id }));
+$("new").onclick = () => openSettings(null);
+$("cancel").onclick = () => dialog.close();
+const last = recall("sessionStorage", "mooha-chat");
+load().then(() => !current && !running && chats.some(chat => chat.id === last) && openChat(last));
+text.focus();
