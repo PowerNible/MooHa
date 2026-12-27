@@ -2,12 +2,10 @@
 name = "mooha"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["httpx", "fastapi", "uvicorn", "tomli-w"]
-
+dependencies = ["httpx", "starlette", "uvicorn"]
 [project.optional-dependencies]
 dev = ["pytest"]
-app = ["pywebview>=5", "pyinstaller"]
-
+app = ["pywebview>=5", "pyinstaller>=6"]
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
