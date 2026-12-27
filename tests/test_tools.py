@@ -84,7 +84,7 @@ def test_search(run, folder):
 
 @pytest.mark.parametrize("name, arguments, expected", [
     ("read_file", "{", "valid JSON"), ("read_file", "[]", "object"), ("read_file", "{}", "path"), ("read_file", '{"path": null}', "path"),
-    ("read_file", '{"path": "a.txt", "start_line": "x"}', "start_line"), ("read_file", '{"path": "\\u0000"}', "null"),
+    ("read_file", '{"path": "a.txt", "start_line": "x"}', "start_line"), ("read_file", '{"path": "\\u0000"}', "inside the folder"),
     ("read_file", '{"path": "image.png"}', "not contain text"), ("read_file", '{"path": "a.txt", "start_line": 9}', "2 lines"),
     ("read_file", '{"path": "a.txt", "wrong": 1}', "wrong"), ("missing", "{}", "read_file"), ("make_plan", '{"steps": "one"}', "list")])  # fmt: skip
 def test_mistakes_become_an_error_message(bench, name, arguments, expected):

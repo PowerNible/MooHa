@@ -89,7 +89,7 @@ class Bench:
         """Turn the model's path into a real one. Refuse if it is outside the folder."""
         wanted = Path(path)
         # Checked before resolve, which could otherwise connect to a network address on Windows.
-        require(not (wanted.drive or wanted.root or ".." in wanted.parts), "Give a path inside the folder, for example src/main.py.")
+        require(not (wanted.drive or wanted.root or ".." in wanted.parts or "\0" in path), "Give a path inside the folder, for example src/main.py.")
         own = wanted.parts[:1] == (NOTES,)
         home = self.state if own else self.folder
         target = (home / (wanted.relative_to(NOTES) if own else wanted)).resolve()  # follows links, which may point out of the folder
