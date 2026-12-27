@@ -1,4 +1,5 @@
-name = "Assistent"
+name = "Assistant"
 model = "qwen3.5:9b"
-system_prompt = "Du är en hjälpsam assistent. Svara kort och på svenska."
+system_prompt = "You are a helpful assistant. Keep answers short, and answer in the same language as the question."
 tools = []
+thinking = true

@@ -27,7 +27,7 @@ def find(kind: str, id: str) -> Path:
     path = HOME / kind / (id + SUFFIX[kind])
     # Är id mer än ett filnamn skulle det kunna peka utanför mappen.
     found = path.name == id + SUFFIX[kind] and path.is_file()
-    require(found, "Agenten finns inte." if kind == "agents" else "Samtalet finns inte.")
+    require(found, "The agent does not exist." if kind == "agents" else "The chat does not exist.")
     return path
 
 def unused(kind: str, base: str) -> Path:
@@ -52,12 +52,12 @@ async def save_agent(id=None, **given):
     agent = Agent.load(find("agents", id)) if id else Agent("", "", "", [])
     agent.name, agent.model, agent.system_prompt = given["name"].strip(), given["model"].strip(), given["system_prompt"]
     agent.temperature, agent.thinking = float(given["temperature"]), bool(given.get("thinking"))
-    require(0 < len(agent.name) <= 60 and agent.model and 0 <= agent.temperature <= 2, "Kontrollera namn, modell och temperatur.")
+    require(0 < len(agent.name) <= 60 and agent.model and 0 <= agent.temperature <= 2, "Check the name, model and temperature.")
     # Windows sätter citattecken runt en sökväg som kopieras i Utforskaren.
     agent.folder = given.get("folder", "").strip().strip('"')
     if agent.folder:
         folder = Path(agent.folder).expanduser()
-        require(folder.is_absolute() and folder.is_dir(), "Mappen finns inte. Ange hela sökvägen.")
+        require(folder.is_absolute() and folder.is_dir(), "The folder does not exist. Enter the full path.")
         agent.folder, agent.tools = str(folder), agent.tools or list(TOOLS)
     # "Min kritiker" blir agent-min-kritiker. Prefixet undviker namn som Windows reserverar, till exempel con.
     plain = unicodedata.normalize("NFKD", f"agent {agent.name}").encode("ascii", "ignore").decode().lower()
@@ -67,7 +67,7 @@ async def save_agent(id=None, **given):
 
 async def send(text, id=None):
     """Lägg till ett meddelande. Utan id skapas ett nytt samtal, så att det aldrig sparas tomma samtal."""
-    require(text.strip(), "Meddelandet är tomt.")
+    require(text.strip(), "The message is empty.")
     path = find("chats", id) if id else unused("chats", datetime.now().strftime("%Y-%m-%d-%H%M%S"))
     entry = user_entry(text.strip())
     save_chat([*(load_chat(path) if id else []), entry], path)
@@ -84,8 +84,8 @@ async def stop(id):  # det som hann skrivas sparas
         task.cancel()
 
 async def answer(id, agent_id):
-    """Låt en agent svara. Ger en JSON-rad per händelse: "text" och "step", och sist "entry" eller "error"."""
-    require(id not in running, "En agent svarar redan i samtalet.")
+    """Låt en agent svara. Ger en JSON-rad per händelse: "thinking", "text" och "step", och sist "entry" eller "error"."""
+    require(id not in running, "An agent is already answering in this chat.")
     chat, agent = load_chat(find("chats", id)), Agent.load(find("agents", agent_id))
     events: asyncio.Queue[dict | None] = asyncio.Queue()
     async def write():
@@ -110,7 +110,7 @@ ACTIONS = {action.__name__: action for action in (list_models, get_all, save_age
 
 async def api(request):
     # En annan webbplats kan inte skicka JSON hit utan att webbläsaren frågar först.
-    require(request.headers.get("content-type") == "application/json", "Skicka JSON.")
+    require(request.headers.get("content-type") == "application/json", "Send JSON.")
     result = await ACTIONS[request.path_params["action"]](**await request.json())
     return result if isinstance(result, Response) else JSONResponse(result)
 
@@ -120,7 +120,7 @@ async def page(request):
     return Response((Path(__file__).parent / name).read_bytes(), 200, {"Cache-Control": "no-cache"}, PAGES[name])
 
 def refuse(_, error):
-    return JSONResponse(str(error) if isinstance(error, Problem) else "Något är fel i anropet.", 400)
+    return JSONResponse(str(error) if isinstance(error, Problem) else "Something is wrong with the request.", 400)
 
 errors = dict.fromkeys((Problem, ValueError, KeyError, TypeError, AttributeError, Exception), refuse)
 app = Starlette(False, [Route("/api/{action}", api, methods=["POST"]), Route("/", page), Route("/{name}", page)], exception_handlers=errors)

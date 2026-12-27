@@ -64,18 +64,19 @@ def test_chats_are_separate_and_latest_comes_first(call, tmp_path):
 
 def test_answer(call, monkeypatch):
     async def stream(agent, messages, tools):
-        yield f"{agent.temperature}"
+        yield {"text": f"{agent.temperature}"}
+        yield {"calls": []}
         if agent.thinking:
             raise Problem("nere")
     monkeypatch.setattr(core, "stream", stream)
     agent_id, id = call("save_agent", **SETTINGS), call("send", text="fråga")["id"]
-    entry = {"author": agent_id, "name": "Örjan", "text": "0.2", "steps": []}
+    entry = {"author": agent_id, "name": "Örjan", "text": "0.2", "log": [], "seconds": 0}
     assert call("answer", id=id, agent_id=agent_id) == [{"text": "0.2"}, {"entry": entry}]
     call("save_agent", id=agent_id, **SETTINGS | {"temperature": 1.5, "thinking": True})  # gäller direkt
     assert call("answer", id=id, agent_id=agent_id) == [{"text": "1.5"}, {"error": "nere"}]
     assert [entry["text"] for entry in call("get_chat", id=id)] == ["fråga", "0.2"]
 
-@pytest.mark.parametrize("written, saved", [("halvt", ["fråga", "halvt"]), ("", ["fråga"])])
+@pytest.mark.parametrize("written, saved", [({"text": "halvt"}, ["fråga", "halvt"]), ({"text": ""}, ["fråga"]), ({"thinking": "hm"}, ["fråga", ""])])
 def test_stop_keeps_what_was_written(call, monkeypatch, written, saved):
     async def stream(agent, messages, tools):
         yield written

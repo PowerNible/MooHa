@@ -17,7 +17,7 @@ def ask(monkeypatch, chat, answers, agent_id="a", **settings):
     async def stream(agent, messages, tools):
         seen.append((list(messages), tools))
         for piece in answers[len(seen) - 1]:
-            yield piece
+            yield {"text": piece} if isinstance(piece, str) else {"calls": piece} if isinstance(piece, list) else piece
     monkeypatch.setattr(core, "stream", stream)
     agent = Agent(**{"name": agent_id.upper(), "model": "m", "system_prompt": "Hej", "tools": ["read_file"]} | settings)
     chat.append(asyncio.run(reply(chat, agent_id, agent, lambda event: None)))
@@ -27,17 +27,18 @@ def test_agents_see_the_chat_from_their_own_side(monkeypatch):
     chat = [user_entry("fråga 1")]
     assert ask(monkeypatch, chat, [["ett", " 1"]])[0] == (
         [{"role": "system", "content": "Hej"}, {"role": "user", "content": "fråga 1"}], [])  # fmt: skip
-    assert ask(monkeypatch, chat, [["två 1"]], "b")[0][0][1]["content"] == "[Användaren]: fråga 1\n\n[A]: ett 1"
+    assert ask(monkeypatch, chat, [["två 1"]], "b")[0][0][1]["content"] == "[User]: fråga 1\n\n[A]: ett 1"
     chat.append(user_entry("fråga 2"))
     _, *seen_by_a = ask(monkeypatch, chat, [["ett 2"]])[0][0]
     assert [message["role"] for message in seen_by_a] == ["user", "assistant", "user"]
-    assert seen_by_a[2]["content"] == "[B]: två 1\n\n[Användaren]: fråga 2"
+    assert seen_by_a[2]["content"] == "[B]: två 1\n\n[User]: fråga 2"
 
 def test_agent_reads_a_file_and_then_answers(monkeypatch, tmp_path):
     (tmp_path / "a.txt").write_text("hemligt ord: ko", encoding="utf-8")
     chat = [user_entry("fråga")]
-    seen = ask(monkeypatch, chat, [["Jag tittar.", [CALL]], ["Klart."]], folder=str(tmp_path))
-    assert (chat[1]["text"], chat[1]["steps"]) == ("Jag tittar.\n\nKlart.", ["Läste a.txt"])
+    seen = ask(monkeypatch, chat, [[{"thinking": "Jag "}, {"thinking": "läser."}, "Jag tittar.", [CALL]], [{"thinking": "Ko."}, "Klart."]], folder=str(tmp_path))
+    assert (chat[1]["text"], chat[1]["seconds"]) == ("Jag tittar.\n\nKlart.", 0)
+    assert chat[1]["log"] == [{"thinking": "Jag läser."}, {"step": "Read a.txt", "result": "hemligt ord: ko"}, {"thinking": "Ko."}]
     assert seen[1][0][-1] == {"role": "tool", "tool_call_id": "1", "content": "hemligt ord: ko"}
     # max_steps gör att det alltid slutar med ett svar.
     seen = ask(monkeypatch, chat, [[[CALL]], [[CALL]], ["Klart."]], folder=str(tmp_path), max_steps=3)
@@ -47,12 +48,12 @@ def part(id=None, name=None, arguments=""):
     return {"tool_calls": [{"index": 0, "id": id, "function": {"name": name, "arguments": arguments}}]}
 
 @pytest.mark.parametrize("status, chunks, expected", [
-    (200, [{"content": ""}, {"reasoning": "hmm"}, {"content": "hej "}, {"content": "då"}], "hej då"),
+    (200, [{"content": ""}, {"reasoning": "hmm"}, {"content": "hej "}, {"content": "då"}], ("hmm", "hej då")),
     (200, [part("a", "x", "{}"), part("b", "y", "{}")], [("a", "x", "{}"), ("b", "y", "{}")]),
     (200, [part("a", "x", '{"p'), part(arguments='": 1}')], [("a", "x", '{"p": 1}')]),
     (200, [{"content": "hej"}, {"error": {"message": "slut på minne"}}], Problem("slut på minne")),
     (404, [], Problem("ollama pull m")),
-    (400, [{"error": "m does not support tools"}], Problem("kan inte läsa filer")),
+    (400, [{"error": "m does not support tools"}], Problem("cannot read files")),
 ])  # fmt: skip
 def test_stream(monkeypatch, status, chunks, expected):
     events = [chunk if "error" in chunk else {"choices": [{"delta": chunk}]} for chunk in chunks]
@@ -60,10 +61,18 @@ def test_stream(monkeypatch, status, chunks, expected):
     transport = httpx.MockTransport(lambda request: httpx.Response(status, text=body))
     monkeypatch.setattr(core, "client", lambda: httpx.AsyncClient(transport=transport, base_url="http://x"))
     async def collect():
-        *texts, calls = [piece async for piece in core.stream(Agent("A", "m", "", []), [], [])]
-        return "".join(texts) or [(call["id"], *call["function"].values()) for call in calls]
+        *pieces, last = [piece async for piece in core.stream(Agent("A", "m", "", []), [], [])]
+        calls, said = last["calls"], tuple("".join(piece.get(kind, "") for piece in pieces) for kind in ("thinking", "text"))
+        return said if any(said) else [(call["id"], *call["function"].values()) for call in calls]
     with pytest.raises(Problem, match=str(expected)) if isinstance(expected, Problem) else nullcontext():
         assert asyncio.run(collect()) == expected
+
+def test_old_chats_and_empty_answers(tmp_path):
+    old = {"author": "a", "name": "A", "text": " "}
+    (tmp_path / "c.json").write_text(json.dumps({"entries": [old | {"steps": ["Läste a.txt"]}, old | {"author": "user", "text": "hej"}]}))
+    chat = load_chat(tmp_path / "c.json")
+    assert chat[0] == old | {"log": [{"step": "Läste a.txt"}]}
+    assert core.messages_for("a", chat)[0] == [{"role": "user", "content": "hej"}]  # ett tomt svar skickas inte
 
 def test_files_survive_saving(tmp_path):
     chat = [user_entry("Åäö 🐄\nrad 2"), user_entry("mer")]
@@ -83,14 +92,14 @@ def run(tmp_path):
     return lambda name="read_file", **given: run_tool(name, json.dumps(given), list(TOOLS), tmp_path / "mapp")
 
 def test_read_and_list(run):
-    assert run(path="a.txt") == ("rad 1\nåäö", "Läste a.txt")
+    assert run(path="a.txt") == ("rad 1\nåäö", "Read a.txt")
     assert run(path="gammal.txt")[0] == "åäö"
-    assert run("list_files") == ("under/\na.txt\nbild.png\ngammal.txt", "Tittade i mappen")
-    assert run("list_files", path="under")[0] == "[Mappen är tom]"
+    assert run("list_files") == ("under/\na.txt\nbild.png\ngammal.txt", "Looked in the folder")
+    assert run("list_files", path="under")[0] == "[The folder is empty]"
 
 def test_nothing_outside_the_folder(run, tmp_path):
     for path in ("../hemlig.txt", "under/../../hemlig.txt", str(tmp_path / "hemlig.txt")):
-        assert "inom mappen" in run(path=path)[0]
+        assert "inside the folder" in run(path=path)[0]
     (tmp_path / "mapp2").mkdir()  # börjar på samma sätt som mappens namn
     try:
         for name, target in {"länk.txt": "hemlig.txt", "uppåt": "", "granne": "mapp2"}.items():
@@ -98,7 +107,7 @@ def test_nothing_outside_the_folder(run, tmp_path):
     except OSError:
         pytest.skip("länkar kräver särskild behörighet i Windows")
     for path in ("länk.txt", "uppåt/hemlig.txt", "granne"):
-        assert "utanför" in run(path=path)[0] and "utanför" in run("list_files", path=path)[0]
+        assert "outside" in run(path=path)[0] and "outside" in run("list_files", path=path)[0]
 
 def test_long_file_is_read_in_parts(run, tmp_path, monkeypatch):
     monkeypatch.setattr(tools, "MAX_CHARS", 20)
@@ -107,11 +116,11 @@ def test_long_file_is_read_in_parts(run, tmp_path, monkeypatch):
     seen, start = [], "1"
     while start:
         part, _, start = run(path="lång.txt", start_line=start)[0].rstrip(".]").partition("start_line=")
-        seen += [line for line in part.split("\n") if not line.startswith("[Rad")]
-    assert seen == [*lines[:7], "x" * 20 + " [raden är avkortad]", "slut"]
+        seen += [line for line in part.split("\n") if not line.startswith("[Lines")]
+    assert seen == [*lines[:7], "x" * 20 + " [line shortened]", "slut"]
 
 @pytest.mark.parametrize("arguments", ["{", "[]", "{}", '{"path": "a.txt", "start_line": "x"}', '{"path": "\\u0000"}',
                                        '{"path": "bild.png"}', '{"path": "a.txt", "start_line": 9}'])  # fmt: skip
 def test_mistakes_become_an_error_message(run, tmp_path, arguments):
-    assert run_tool("read_file", arguments, list(TOOLS), tmp_path / "mapp")[0].startswith("Fel:")
-    assert run_tool("read_file", '{"path": "a.txt"}', ["list_files"], tmp_path / "mapp")[0].startswith("Fel:")
+    assert run_tool("read_file", arguments, list(TOOLS), tmp_path / "mapp")[0].startswith("Error:")
+    assert run_tool("read_file", '{"path": "a.txt"}', ["list_files"], tmp_path / "mapp")[0].startswith("Error:")

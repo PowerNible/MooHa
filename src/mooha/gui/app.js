@@ -1,9 +1,9 @@
 const TEMPLATES = {
-  "Kodare": ["Du är en erfaren programmerare. Skriv enkel och läsbar kod och förklara kort varför du valde lösningen. Säg till om något är oklart. Svara på svenska.", 0.2],
-  "Kritiker": ["Du letar efter fel, luckor och svaga argument. Börja med det allvarligaste. Var konkret och föreslå hur det kan rättas. Svara på svenska.", 0.3],
-  "Planerare": ["Du delar upp mål i små steg i rätt ordning. Säg vad som är klart när varje steg är gjort. Svara på svenska.", 0.4],
-  "Idéspruta": ["Du kommer med många olika idéer, även ovanliga. Håll varje idé till en eller två meningar. Svara på svenska.", 1],
-  "Sammanfattare": ["Du väger ihop det som sagts i samtalet till ett kort slutsvar. Lyft fram vad deltagarna är oense om. Svara på svenska.", 0.3],
+  "Coder": ["You are an experienced programmer. Write simple, readable code and briefly explain why you chose the solution. Say so if something is unclear. Answer in the same language as the question.", 0.2],
+  "Critic": ["You look for errors, gaps and weak arguments. Start with the most serious one. Be concrete and suggest how to fix it. Answer in the same language as the question.", 0.3],
+  "Planner": ["You break goals into small steps in the right order. Say what is finished when each step is done. Answer in the same language as the question.", 0.4],
+  "Idea generator": ["You come up with many different ideas, including unusual ones. Keep each idea to one or two sentences. Answer in the same language as the question.", 1],
+  "Summarizer": ["You weigh what has been said in the chat into a short final answer. Point out what the participants disagree about. Answer in the same language as the question.", 0.3],
 };
 
 const $ = id => document.getElementById(id);
@@ -20,7 +20,7 @@ const make = (tag, props, ...children) => put(Object.assign(document.createEleme
 const button = (label, onclick, props) => make("button", { type: "button", className: "plain", onclick, ...props }, label);
 async function request(action, given = {}) {  // anropar en funktion i server.py
   const options = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(given) };
-  const response = await fetch(`/api/${action}`, options).catch(() => ({ json: () => "Når inte MooHa. Är servern igång?" }));
+  const response = await fetch(`/api/${action}`, options).catch(() => ({ json: () => "Cannot reach MooHa. Is the server running?" }));
   if (response.ok) return response;
   throw new Error(await response.json());
 }
@@ -33,9 +33,9 @@ const inline = (tag, content) => make(tag, {}, ...content.split(/(`[^`\n]+`|\*\*
   /^`.+`$/.test(piece) ? make("code", {}, piece.slice(1, -1))
     : /^\*\*.+\*\*$/.test(piece) ? make("strong", {}, piece.slice(2, -2)) : piece));
 function codeBlock(language, code) {
-  const say = label => { copy.textContent = label; setTimeout(() => { copy.textContent = "Kopiera"; }, 1500); };
-  const copy = button("Kopiera", () => navigator.clipboard.writeText(code.textContent).then(() => say("Kopierat"), () => say("Gick inte att kopiera")));
-  return make("div", { className: "code" }, make("div", {}, language || "kod", copy), make("pre", {}, code));
+  const say = label => { copy.textContent = label; setTimeout(() => { copy.textContent = "Copy"; }, 1500); };
+  const copy = button("Copy", () => navigator.clipboard.writeText(code.textContent).then(() => say("Copied"), () => say("Could not copy")));
+  return make("div", { className: "code" }, make("div", {}, language || "code", copy), make("pre", {}, code));
 }
 // Ger en funktion som skriver mer text i body. Bara nya rader tolkas, så långa svar går lika fort som korta.
 function writer(body) {
@@ -64,14 +64,34 @@ function writer(body) {
     [rest, undo] = [next, () => { if (last) last.remove(); open = before; }];
   };
 }
-function addReply(name, steps = [], content = "") {
-  const list = make("ul", { className: "steps" }, ...steps.map(step => make("li", {}, step)));
+// Loggen över ett svar: vad modellen tänkte och vad verktygen gav. Rubriken sammanfattar den när den är stängd.
+function logView(open) {
+  const labels = new Set(), summary = make("summary"), list = make("div"), node = make("details", { className: "log", hidden: true, open }, summary, list);
+  let thought = null;  // tanken som växer
+  const add = ({ thinking, step, result = "" }) => {
+    if (thinking && thought) return thought.appendData(thinking);
+    const content = new Text(thinking ?? result);
+    thought = thinking ? content : null;
+    labels.add(step ?? "Thinking");
+    list.append(make("h3", {}, step ?? "Thinking"), make("p", {}, content));
+  };
+  return { node, add(items, seconds) {
+    const atEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 3;
+    items.forEach(add);
+    node.hidden = !labels.size;
+    summary.textContent = [...labels, ...(seconds == null ? [] : [`${seconds} s`])].join(" · ");
+    if (atEnd && node.open) list.scrollTop = list.scrollHeight;
+  } };
+}
+function addReply(name, { log: items = [], seconds, text: content = "" } = {}, live = false) {
+  const view = logView(live);
+  view.add(items, seconds);
   const body = make("div", { className: "body" }), write = writer(body);
   write(content);
-  return { node: make("article", {}, make("div", { className: "name" }, name), list, body), list, write };
+  return { node: make("article", {}, make("div", { className: "name" }, name), view.node, body), note: view.add, write };
 }
-const showEntry = ({ author, name, text, steps }) => author === "user"
-  ? make("div", { className: "user" }, make("div", {}, text)) : addReply(name, steps, text.trim() || "(tomt svar)").node;
+const showEntry = entry => entry.author === "user" ? make("div", { className: "user" }, make("div", {}, entry.text))
+  : addReply(entry.name, { ...entry, text: entry.text.trim() || "(no answer)" }).node;
 const scrollTo = node => { log.scrollTop = node.offsetTop; return log.scrollTop; };  // så långt ned det går, men toppen syns
 function show(...nodes) {
   $("chat").classList.remove("fresh");
@@ -80,7 +100,7 @@ function show(...nodes) {
 }
 function showError(message, retry) {
   const node = make("p", { className: "error" }, message + " ");
-  show(retry ? put(node, button("Försök igen", () => { node.remove(); retry(); })) : node);
+  show(retry ? put(node, button("Try again", () => { node.remove(); retry(); })) : node);
 }
 function setCurrent(id, entries) {
   remember("sessionStorage", "mooha-chat", current = id);  // minns samtalet när sidan laddas om, men inte vid omstart
@@ -93,7 +113,7 @@ function setCurrent(id, entries) {
 }
 // Hinner ett meddelande skickas medan samtalet läses in byts det inte.
 const openChat = id => attempt(() => api("get_chat", { id }).then(entries => running || setCurrent(id, entries)));
-const removeChat = (id, title) => confirm(`Ta bort samtalet "${title}"?`) && attempt(async () => {
+const removeChat = (id, title) => confirm(`Delete the chat "${title}"?`) && attempt(async () => {
   await api("delete", { kind: "chats", id });
   if (current === id) setCurrent(null, []);
   await load();
@@ -102,16 +122,17 @@ const stopReply = () => api("stop", { id: current }).catch(() => {});
 
 // Hämtar ett svar och visar det medan det skrivs. Varje rad från servern är en händelse.
 async function fetchReply(id) {
-  const reply = addReply(byId(id)?.name ?? "Agent"), waiting = make("p", { className: "waiting" }, "Skriver"), began = Date.now();
-  const clock = setInterval(() => { waiting.textContent = `Skriver, ${Math.round((Date.now() - began) / 1000)} s`; }, 1000);
+  const reply = addReply(byId(id)?.name ?? "Agent", {}, true), waiting = make("p", { className: "waiting" }, "Working"), began = Date.now();
+  const clock = setInterval(() => { waiting.textContent = `Working, ${Math.round((Date.now() - began) / 1000)} s`; }, 1000);
   let scrolled = show(Object.assign(put(reply.node, waiting), { ariaBusy: "true" }));  // skärmläsare väntar tills allt är klart
-  let last = {}, rest = "", unwritten = "", timer = 0;
+  let last = {}, rest = "", unwritten = "", unlogged = [], timer = 0;
   const draw = () => {
     // Följ med nedåt tills svaret fyller fönstret, men aldrig om man själv har rullat.
     const follow = Math.abs(log.scrollTop - scrolled) < 3;
-    waiting.hidden = !last.step;  // efter ett steg tänker modellen vidare
+    waiting.hidden = !(last.step || last.thinking);  // efter ett steg tänker modellen vidare
+    reply.note(unlogged, last.entry?.seconds);
     reply.write(unwritten);
-    [timer, unwritten] = [0, ""];
+    [timer, unwritten, unlogged] = [0, "", []];
     if (follow) scrolled = scrollTo(reply.node);
   };
   try {
@@ -123,13 +144,13 @@ async function fetchReply(id) {
       rest = lines.pop();
       for (const line of lines) {
         last = JSON.parse(line);
-        if (last.step) reply.list.append(make("li", {}, last.step));
+        if (last.step || last.thinking) unlogged.push(last);
         unwritten += last.text ?? "";
         timer ||= setTimeout(draw, 50);  // 20 gånger i sekunden räcker för ögat
       }
     }
-    if (!last.entry && !stopping) throw new Error(last.error ?? "Svaret avbröts.");
-    if (last.entry && !last.entry.text.trim()) unwritten = "(tomt svar)";
+    if (!last.entry && !stopping) throw new Error(last.error ?? "The reply was interrupted.");
+    if (last.entry && !last.entry.text.trim()) unwritten = "(no answer)";
     draw();
   } finally {
     [timer, clock].forEach(clearTimeout);
@@ -177,7 +198,7 @@ $("reset").onclick = () => setCurrent(null, []);
 
 function update() {
   const focused = document.activeElement?.id;
-  $("order").textContent = order.map(id => byId(id)?.name).join(" → ") || "Välj en agent till vänster";
+  $("order").textContent = order.map(id => byId(id)?.name).join(" → ") || "Choose an agent on the left";
   $("send").disabled = !order.length;
   $("reset").disabled = $("new").disabled = running;
   $("chats-label").hidden = !chats.length;
@@ -187,12 +208,12 @@ function update() {
     const { id, name, model } = agent, position = order.indexOf(id) + 1, who = make("span", { className: "who" }, name, make("br"), make("small", {}, model));
     const pick = button(make("span", { className: "mark" }, position || ""),
       () => setOrder(position ? order.filter(other => other !== id) : [...order, id]), { id: `pick-${id}`, className: "pick" });
-    Object.assign(pick, { role: "checkbox", ariaChecked: position > 0, title: position ? "Ta bort från samtalet" : "Lägg till i samtalet" });
-    return row(put(pick, who), "⋯", `Inställningar för ${name}`, () => openSettings(agent));
+    Object.assign(pick, { role: "checkbox", ariaChecked: position > 0, title: position ? "Remove from the chat" : "Add to the chat" });
+    return row(put(pick, who), "⋯", `Settings for ${name}`, () => openSettings(agent));
   }));
   $("chats").replaceChildren(...chats.map(({ id, title }) => {
     const open = button(title, () => openChat(id), { id: `open-${id}`, className: "open", title, ariaCurrent: id === current });
-    return row(open, "×", `Ta bort samtalet ${title}`, () => removeChat(id, title));
+    return row(open, "×", `Delete the chat ${title}`, () => removeChat(id, title));
   }));
   $(focused)?.focus();  // knapparna är nya, så fokus måste flyttas till den som ersatte den gamla
 }
@@ -208,7 +229,7 @@ const load = () => attempt(async () => {
 
 function fill(values) {
   for (const key in values) if (fields[key]) fields[key][key === "thinking" ? "checked" : "value"] = values[key];
-  $("shown").textContent = Number(fields.temperature.value).toLocaleString("sv", { minimumFractionDigits: 1 });
+  $("shown").textContent = Number(fields.temperature.value).toLocaleString("en", { minimumFractionDigits: 1 });
 }
 function openSettings(agent) {
   editing = agent;
@@ -218,14 +239,14 @@ function openSettings(agent) {
     fields.model.replaceChildren(...missing, ...names.map(name => new Option(name, name, false, name === wanted)));
   };
   setModels([]);
-  fill({ name: "", system_prompt: "", folder: "", temperature: 0.7, thinking: false, template: "", ...agent });
-  $("title").textContent = agent ? "Inställningar" : "Ny agent";
+  fill({ name: "", system_prompt: "", folder: "", temperature: 0.7, thinking: true, template: "", ...agent });
+  $("title").textContent = agent ? "Settings" : "New agent";
   [$("remove").hidden, $("pick-folder").hidden] = [!agent, !window.pywebview];  // pywebview finns bara i det egna fönstret
   showProblem("");
   dialog.showModal();
   attempt(() => api("list_models").then(installed => {
-    setModels(installed, " (inte installerad)");
-    if (!installed.length) showProblem("Inga modeller är installerade i Ollama.");
+    setModels(installed, " (not installed)");
+    if (!installed.length) showProblem("No models are installed in Ollama.");
   }), showProblem);
 }
 // Sparar eller tar bort, och stänger rutan om det gick bra. Knappen spärras så att inget sparas två gånger.
@@ -233,20 +254,20 @@ function finish(action) {
   $("save").disabled = true;
   attempt(async () => { await action(); await load(); dialog.close(); }, showProblem).then(() => { $("save").disabled = false; });
 }
-fields.template.append(new Option("Välj", ""), ...Object.keys(TEMPLATES).map(name => new Option(name)));
+fields.template.append(new Option("Choose", ""), ...Object.keys(TEMPLATES).map(name => new Option(name)));
 fields.template.onchange = () => {
   const [system_prompt, temperature] = TEMPLATES[fields.template.value] ?? [];
   if (system_prompt) fill({ system_prompt, temperature, name: fields.name.value || fields.template.value });
 };
 fields.temperature.oninput = () => fill({});
 $("pick-folder").onclick = () => attempt(async () => fill({ folder: await window.pywebview.api.pick_folder() ?? fields.folder.value }),
-  () => showProblem("Kunde inte öppna mappväljaren. Skriv in sökvägen i stället."));
+  () => showProblem("Could not open the folder picker. Type the path instead."));
 $("settings").onsubmit = event => {
   event.preventDefault();
   const saved = api("save_agent", { id: editing?.id, ...Object.fromEntries(new FormData($("settings"))) });
   finish(async () => { const id = await saved; if (!editing) order.push(id); });
 };
-$("remove").onclick = () => confirm(`Ta bort ${editing.name}? Filen raderas.`) && finish(() => api("delete", { kind: "agents", id: editing.id }));
+$("remove").onclick = () => confirm(`Delete ${editing.name}? The file will be removed.`) && finish(() => api("delete", { kind: "agents", id: editing.id }));
 $("new").onclick = () => openSettings(null);
 $("cancel").onclick = () => dialog.close();
 const last = recall("sessionStorage", "mooha-chat");
