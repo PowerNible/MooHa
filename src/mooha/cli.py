@@ -11,7 +11,7 @@ def main():
     """Ladda agenten, läs input, kör agent.run() och skriv ut svaret."""
     path = Path(sys.argv[1] if len(sys.argv) > 1 else "agents/assistent.toml")
     config = load_config(path)
-    agent = Agent(config, ChatModel(config.model))
+    agent = Agent(config, ChatModel(config.model, config.temperature))
     print(f"{config.name} ({config.model}). Skriv exit för att avsluta.")
 
     while True:

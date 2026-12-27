@@ -1,22 +1,37 @@
 import httpx
 
 
+OLLAMA_URL = "http://localhost:11434/v1"
+
+
 class ChatModel:
     """Pratar med modellservern. Vet inget om agenter eller verktyg."""
 
-    def __init__(self, name: str, base_url: str = "http://localhost:11434/v1"):
+    def __init__(self, name: str, temperature: float = 0.7, base_url: str = OLLAMA_URL):
         self.name = name
+        self.temperature = temperature
         self.base_url = base_url
 
     def chat(self, messages: list[dict]) -> str:
         """Skicka hela samtalet och returnera modellens svar."""
         response = httpx.post(
             f"{self.base_url}/chat/completions",
-            json={"model": self.name, "messages": messages},
+            json={
+                "model": self.name,
+                "messages": messages,
+                "temperature": self.temperature,
+            },
             timeout=300,
         )
         response.raise_for_status()
         return response.json()["choices"][0]["message"]["content"]
+
+
+def list_models(base_url: str = OLLAMA_URL) -> list[str]:
+    """Namnen på de modeller som är installerade på modellservern."""
+    response = httpx.get(f"{base_url}/models", timeout=5)
+    response.raise_for_status()
+    return sorted(model["id"] for model in response.json()["data"] or [])
 
 
 def explain_error(error: httpx.HTTPError, model: str) -> str:

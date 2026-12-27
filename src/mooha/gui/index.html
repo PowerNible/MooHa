@@ -5,26 +5,39 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MooHa</title>
 <style>
-  :root { color-scheme: light dark; --line: light-dark(#d5d5d0, #3c3c3a); --mine: light-dark(#e4ecf7, #26374d); }
+  :root { color-scheme: light dark; --line: light-dark(#d5d5d0, #3c3c3a); --mine: light-dark(#e4ecf7, #26374d); --red: light-dark(#b00020, #ff8a8a); }
   * { box-sizing: border-box; }
   body { margin: 0; height: 100dvh; display: flex; flex-direction: column; font: 16px/1.5 system-ui, sans-serif; }
-  header, form { display: flex; gap: 8px; padding: 12px 16px; align-items: center; }
-  header { border-bottom: 1px solid var(--line); }
-  form { border-top: 1px solid var(--line); align-items: flex-end; }
+  header, #form { display: flex; gap: 8px; padding: 12px 16px; }
+  header { border-bottom: 1px solid var(--line); align-items: center; flex-wrap: wrap; }
+  #form { border-top: 1px solid var(--line); align-items: flex-end; }
   h1 { font-size: 18px; margin: 0 auto 0 0; }
   main { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
   main p { margin: 0; max-width: 70ch; white-space: pre-wrap; overflow-wrap: anywhere; }
   .user { align-self: flex-end; background: var(--mine); padding: 8px 12px; border-radius: 8px; }
-  .error { color: light-dark(#b00020, #ff8a8a); }
+  .error { color: var(--red); }
   .wait { opacity: .65; }
-  textarea { flex: 1; resize: vertical; }
-  textarea, button, select { font: inherit; padding: 8px 10px; min-width: 0; }
+  #text { flex: 1; }
+  textarea { resize: vertical; }
+  textarea, button, select, input { font: inherit; padding: 8px 10px; min-width: 0; max-width: 100%; }
+  dialog { width: min(560px, 100vw - 32px); border: 1px solid var(--line); border-radius: 8px; padding: 20px; }
+  dialog::backdrop { background: rgb(0 0 0 / .4); }
+  dialog h2 { font-size: 18px; margin: 0 0 16px; }
+  #settings { display: grid; gap: 14px; }
+  #settings label { display: grid; gap: 4px; }
+  #settings p { margin: 0; }
+  #settings input[type=range] { padding: 0; }
+  .hint { font-size: 14px; opacity: .75; }
+  .actions { display: flex; gap: 8px; }
+  #remove { margin-right: auto; color: var(--red); }
 </style>
 </head>
 <body>
 <header>
   <h1>MooHa</h1>
   <select id="agent" aria-label="Agent"></select>
+  <button id="edit" type="button">Inställningar</button>
+  <button id="new" type="button">Ny agent</button>
   <button id="reset" type="button">Nytt samtal</button>
 </header>
 <main id="log" aria-live="polite"></main>
@@ -32,10 +45,41 @@
   <textarea id="text" rows="2" aria-label="Meddelande" placeholder="Skriv ett meddelande"></textarea>
   <button id="send">Skicka</button>
 </form>
+
+<dialog id="dialog" aria-labelledby="title">
+  <h2 id="title"></h2>
+  <form id="settings">
+    <label>Namn <input id="name" required maxlength="60" autocomplete="off"></label>
+    <label>Mall <select id="template"></select></label>
+    <label>Roll <textarea id="prompt" rows="6" placeholder="Beskriv vem agenten är och hur den ska svara"></textarea></label>
+    <label>Modell <select id="model" required></select></label>
+    <label><span>Temperatur: <output id="shown"></output></span>
+      <input id="temperature" type="range" min="0" max="2" step="0.1">
+      <span class="hint">Lågt ger jämnare svar, bra för kod. Högt ger mer varierade svar.</span></label>
+    <p id="problem" class="error" role="alert"></p>
+    <div class="actions">
+      <button id="remove" type="button">Ta bort</button>
+      <button id="cancel" type="button">Avbryt</button>
+      <button id="save">Spara</button>
+    </div>
+  </form>
+</dialog>
+
 <script>
+const TEMPLATES = {
+  "Kodare": ["Du är en erfaren programmerare. Skriv enkel och läsbar kod och förklara kort varför du valde lösningen. Säg till om något är oklart. Svara på svenska.", 0.2],
+  "Kritiker": ["Du letar efter fel, luckor och svaga argument. Börja med det allvarligaste. Var konkret och föreslå hur det kan rättas. Svara på svenska.", 0.3],
+  "Planerare": ["Du delar upp mål i små steg i rätt ordning. Säg vad som är klart när varje steg är gjort. Svara på svenska.", 0.4],
+  "Idéspruta": ["Du kommer med många olika idéer, även ovanliga. Håll varje idé till en eller två meningar. Svara på svenska.", 1],
+};
 const el = id => document.getElementById(id);
-const log = el("log"), agent = el("agent"), text = el("text");
-const url = () => `/api/agents/${encodeURIComponent(agent.value)}/messages`;
+const log = el("log"), agent = el("agent"), text = el("text"), dialog = el("dialog");
+let agents = [];
+let editing = null;  // agenten som ändras, eller null när en ny skapas
+
+const agentUrl = id => `/api/agents/${encodeURIComponent(id)}`;
+const chatUrl = () => `${agentUrl(agent.value)}/messages`;
+const current = () => agents.find(a => a.id === agent.value);
 
 function show(role, content) {
   const p = document.createElement("p");
@@ -46,32 +90,102 @@ function show(role, content) {
   return p;
 }
 
-async function api(path, options) {
-  const response = await fetch(path, options);
-  const data = await response.json();
+async function api(path, method = "GET", body) {
+  const options = { method };
+  if (body) {
+    options.headers = { "Content-Type": "application/json" };
+    options.body = JSON.stringify(body);
+  }
+  let response;
+  try { response = await fetch(path, options); }
+  catch { throw new Error("Når inte MooHa. Är servern igång?"); }
+  const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Något gick fel.");
   return data;
 }
 
 function busy(on) {
-  for (const id of ["send", "reset", "agent"]) el(id).disabled = on;
+  el("new").disabled = on;
+  for (const id of ["send", "reset", "agent", "edit"]) el(id).disabled = on || !agents.length;
 }
 
 async function loadMessages() {
   log.replaceChildren();
+  if (!agents.length) return show("wait", "Det finns inga agenter. Skapa en med Ny agent.");
   try {
-    for (const m of await api(url())) show(m.role, m.content);
+    for (const m of await api(chatUrl())) show(m.role, m.content);
   } catch (error) { show("error", error.message); }
 }
 
-async function start() {
-  try {
-    const agents = await api("/api/agents");
-    for (const a of agents) agent.add(new Option(`${a.name} (${a.model})`, a.id));
-    if (agents.length) await loadMessages();
-    else { show("error", "Hittar inga agenter. Starta servern från projektmappen."); busy(true); }
-  } catch (error) { show("error", "Kunde inte läsa agenterna. Kontrollera filerna i agents/."); }
+async function loadAgents(selected) {
+  try { agents = await api("/api/agents"); }
+  catch { return show("error", "Kunde inte läsa agenterna. Kontrollera filerna i agents/."); }
+  agent.replaceChildren(...agents.map(a => new Option(`${a.name} (${a.model})`, a.id)));
+  if (agents.some(a => a.id === selected)) agent.value = selected;
+  busy(false);
+  await loadMessages();
 }
+
+async function openSettings(target) {
+  editing = target;
+  el("title").textContent = target ? `Ändra ${target.name}` : "Ny agent";
+  el("name").value = target?.name ?? "";
+  el("prompt").value = target?.system_prompt ?? "";
+  el("temperature").value = target?.temperature ?? 0.7;
+  el("shown").textContent = el("temperature").value;
+  el("template").value = "";
+  el("problem").textContent = "";
+  el("remove").hidden = !target;
+
+  const wanted = (target ?? current())?.model;
+  const model = el("model");
+  model.replaceChildren(...(wanted ? [new Option(wanted, wanted)] : []));
+  dialog.showModal();
+  try {
+    const installed = await api("/api/models");
+    const names = wanted && !installed.includes(wanted) ? [wanted, ...installed] : installed;
+    const chosen = model.value;
+    model.replaceChildren(...names.map(n => new Option(installed.includes(n) ? n : `${n} (inte installerad)`, n)));
+    if (chosen) model.value = chosen;
+    if (!names.length) el("problem").textContent = "Inga modeller är installerade i Ollama.";
+  } catch (error) { el("problem").textContent = error.message; }
+}
+
+el("template").append(new Option("Välj en mall (ersätter rollen)", ""), ...Object.keys(TEMPLATES).map(t => new Option(t, t)));
+el("template").addEventListener("change", event => {
+  const template = TEMPLATES[event.target.value];
+  if (!template) return;
+  [el("prompt").value, el("temperature").value] = template;
+  el("shown").textContent = el("temperature").value;
+  if (!el("name").value) el("name").value = event.target.value;
+});
+el("temperature").addEventListener("input", () => { el("shown").textContent = el("temperature").value; });
+
+el("settings").addEventListener("submit", async event => {
+  event.preventDefault();
+  el("save").disabled = true;
+  const body = {
+    name: el("name").value,
+    model: el("model").value,
+    system_prompt: el("prompt").value,
+    temperature: Number(el("temperature").value),
+  };
+  try {
+    const saved = editing ? await api(agentUrl(editing.id), "PUT", body) : await api("/api/agents", "POST", body);
+    dialog.close();
+    await loadAgents(saved.id);
+  } catch (error) { el("problem").textContent = error.message; }
+  el("save").disabled = false;
+});
+
+el("remove").addEventListener("click", async () => {
+  if (!confirm(`Ta bort ${editing.name}? Agentens fil och samtal raderas.`)) return;
+  try {
+    await api(agentUrl(editing.id), "DELETE");
+    dialog.close();
+    await loadAgents();
+  } catch (error) { el("problem").textContent = error.message; }
+});
 
 el("form").addEventListener("submit", async event => {
   event.preventDefault();
@@ -82,17 +196,13 @@ el("form").addEventListener("submit", async event => {
   show("user", content);
   const wait = show("wait", "Tänker...");
   try {
-    const data = await api(url(), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: content }),
-    });
+    const data = await api(chatUrl(), "POST", { text: content });
     wait.remove();
     show("assistant", data.answer);
   } catch (error) {
     wait.remove();
     show("error", error.message);
-    text.value = content;
+    if (!text.value) text.value = content;
   }
   busy(false);
   text.focus();
@@ -105,11 +215,14 @@ text.addEventListener("keydown", event => {
   }
 });
 agent.addEventListener("change", loadMessages);
+el("edit").addEventListener("click", () => openSettings(current()));
+el("new").addEventListener("click", () => openSettings(null));
+el("cancel").addEventListener("click", () => dialog.close());
 el("reset").addEventListener("click", async () => {
-  await api(url(), { method: "DELETE" });
-  loadMessages();
+  try { await api(chatUrl(), "DELETE"); await loadMessages(); }
+  catch (error) { show("error", error.message); }
 });
-start();
+loadAgents();
 </script>
 </body>
 </html>

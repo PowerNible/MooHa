@@ -20,4 +20,4 @@ py -m venv .venv
 
 Open http://localhost:8000.
 
-To use another model, change `model` in `agents/assistent.toml`.
+Create and edit agents directly in the window: role, model and temperature. Each agent is saved as a file in `agents/`.
