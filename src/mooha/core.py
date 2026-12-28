@@ -325,7 +325,7 @@ def lead(bench: Bench, leader: str, team: list[str], show, emit, confirm) -> Non
         if more:
             can = "can read files, but not change them" if me.folder else "has no tools"
             tool(create_subagent, f"Ask the user for a new subagent, and give it a task. Only do this if no other agent suits the task. It {can}.",
-                 name=text("A short name"), role=text("Who it is and how it should work, for example: You write tests and look for cases that nobody has thought of."), task=task)
+                 name=text("A short name, for example Test writer"), role=text("Who it is and how it should work, for example: You write tests and look for cases that nobody has thought of."), task=task)
 
     offer()
 
