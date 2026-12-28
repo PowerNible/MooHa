@@ -161,5 +161,19 @@
 "{} is on the internet. MooHa only uses models on this computer or the local network.": "{} ligger på internet. MooHa använder bara modeller på den här datorn eller i det lokala nätverket.",
 "{} runs in the cloud. Choose a model that is on this computer.": "{} körs i molnet. Välj en modell som finns på den här datorn.",
 "{} s, at {}": "{} s, kl. {}",
-"{} was not answered in time.": "{} fick inget svar i tid."
+"{} was not answered in time.": "{} fick inget svar i tid.",
+"Main agent leads": "Huvudagent leder",
+"Main agent": "Huvudagent",
+"Subagent": "Subagent",
+"Make main agent": "Gör till huvudagent",
+"{} leads {}": "{} leder {}",
+"{} leads and can suggest subagents": "{} leder och kan föreslå subagenter",
+"The main agent gives the subagents tasks and puts the results together. Press ☆ to choose another main agent.": "Huvudagenten ger subagenterna uppgifter och sätter ihop resultaten. Tryck på ☆ för att byta huvudagent.",
+"May {} do this?": "Får {} göra det här?",
+"{} suggests {} as a subagent": "{} föreslår {} som subagent",
+"{} suggests a new subagent, {}": "{} föreslår en ny subagent, {}",
+"It gets the same model and folder as {}, but can only read until you change its settings.": "Den får samma modell och mapp som {}, men kan bara läsa tills du ändrar dess inställningar.",
+"Add": "Lägg till",
+"Create": "Skapa",
+"No thanks": "Nej tack"
 }
