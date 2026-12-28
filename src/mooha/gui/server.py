@@ -1,172 +1,140 @@
-"""Webbservern bakom fönstret. Allt körs i en tråd, så två ändringar kan aldrig krocka."""
-import asyncio
-import json
-import os
-import re
-import shutil
-import unicodedata
-from dataclasses import fields
-from datetime import datetime
-from itertools import count
+"""The window, or a page in the browser where windows are not supported, and the server behind it. Each request has its own thread."""
+import json, os
+from contextlib import suppress
 from pathlib import Path
+from queue import SimpleQueue
+from socketserver import StreamRequestHandler, ThreadingTCPServer
+from threading import Thread
+from time import sleep
 
-import uvicorn
-from starlette.applications import Starlette
-from starlette.middleware.trustedhost import TrustedHostMiddleware
-from starlette.responses import JSONResponse, Response, StreamingResponse
-from starlette.routing import Route
-
-from mooha import Problem, require
-from mooha.core import Agent, load_chat, load_title, reply, save_chat, user_entry
+from mooha import Problem, Stopped, core, require
 from mooha.model import list_models
-from mooha.tools import TOOLS
 
-HOME = Path()  # här ligger mapparna med agenter och samtal
-SUFFIX = {"agents": ".toml", "chats": ".json"}
-# Typerna anges här, eftersom Windows ibland gissar fel för .js.
-PAGES = {"index.html": "text/html", "style.css": "text/css", "app.js": "text/javascript", "icon.svg": "image/svg+xml"}
-OPTIONS = {"ws": "none", "lifespan": "off", "access_log": False}  # sådant som MooHa inte använder
-running: dict[str, asyncio.Task] = {}  # svaren som skrivs just nu, efter samtalets id
-asked: dict[str, asyncio.Future] = {}  # frågorna som väntar på att användaren ska svara, efter samtalets id
+PAGES = {"index.html": "text/html", "style.css": "text/css", "app.js": "text/javascript", "icon.svg": "image/svg+xml", "sv.json": "application/json"}
+asked: dict[str, SimpleQueue] = {}  # where the user's answer to a question goes, by the id of the chat
 
-def find(kind: str, id: str) -> Path:
-    path = HOME / kind / (id + SUFFIX[kind])
-    # Är id mer än ett filnamn skulle det kunna peka utanför mappen.
-    found = path.name == id + SUFFIX[kind] and path.is_file()
-    require(found, "Agenten finns inte." if kind == "agents" else "Samtalet finns inte.")
-    return path
-
-def unused(kind: str, base: str) -> Path:
-    """En ledig fil: base, base-2, base-3 och så vidare."""
-    (HOME / kind).mkdir(parents=True, exist_ok=True)
-    names = (base + (f"-{number}" if number > 1 else "") + SUFFIX[kind] for number in count(1))
-    return next(path for name in names if not (path := HOME / kind / name).exists())
-
-# Funktionerna som fönstret kan anropa. Argumenten kommer som JSON.
-async def get_all():
-    """Alla agenter, en tom agent att utgå från, och sparade samtal med det senast använda först."""
-    show = lambda agent, id=None: {"id": id, "can_change": agent.can_change, **vars(agent)}  # noqa: E731
-    agents, chats = [show(Agent.load(path), path.stem) for path in sorted((HOME / "agents").glob("*.toml"))], []
-    for file in os.scandir(HOME / "chats") if (HOME / "chats").is_dir() else ():
-        try:
+# The functions that the window can call. The arguments arrive as JSON.
+def get_all() -> dict:
+    """All agents, an empty agent to start from, and saved chats with the latest one first."""
+    agents, chats = {path.stem: core.load_agent(path) for path in sorted((core.HOME / "agents").glob("*.toml"))}, []
+    for file in os.scandir(core.HOME / "chats") if (core.HOME / "chats").is_dir() else ():
+        with suppress(OSError, ValueError, TypeError):  # a broken file should not hide the others
             if file.name.endswith(".json"):
-                chats.append((changed := file.stat().st_mtime_ns, file.name.removesuffix(".json"), load_title(file.path, changed)))
-        except (OSError, ValueError, KeyError, TypeError):
-            continue  # en trasig fil ska inte dölja de andra
-    return {"agents": agents, "blank": show(Agent("", "", "", [])), "chats": [{"id": id, "title": title} for _, id, title in sorted(chats, reverse=True)]}
+                chats.append((changed := file.stat().st_mtime_ns, file.name[:-5], core.load_title(file.path, changed)))
+    return {"agents": [{"id": id} | core.switches(agent) | vars(agent) for id, agent in agents.items()], "blank": core.BLANK | {"can_change": False, "can_browse": False},
+            "chats": [{"id": id, "title": title} for _, id, title in sorted(chats, reverse=True)]}
 
-async def save_agent(id=None, can_change=None, **given):
-    """Spara en ny eller ändrad agent. Det som inte skickas med behålls."""
-    agent = Agent.load(find("agents", id)) if id else Agent("", "", "", [])
-    for name, kind in ((field.name, type(getattr(agent, field.name))) for field in fields(Agent) if field.name in given):
-        value = given[name].splitlines() if kind is list and isinstance(given[name], str) else given[name]
-        value = [line.strip() for line in value if line.strip()] if kind is list else kind(value)
-        setattr(agent, name, value.strip() if kind is str and name != "system_prompt" else value)
-    require(0 < len(agent.name) <= 60 and agent.model and 0 <= agent.temperature <= 2, "Kontrollera namn, modell och temperatur.")
-    require(1 <= agent.max_steps <= 1000 and agent.context >= 2048, "Agenten behöver minst 1 steg och 2048 tokens.")
-    agent.folder = agent.folder.strip('"')  # Windows sätter citattecken runt en sökväg som kopieras i Utforskaren
-    if agent.folder:
-        folder = Path(agent.folder).expanduser()
-        require(folder.is_absolute() and folder.is_dir(), "Mappen finns inte. Ange hela sökvägen.")
-        agent.folder = str(folder)
-    # Verktygen byts bara när användaren slår om knappen, så att en lista som någon har skrivit själv får vara kvar.
-    if agent.folder and (not agent.tools or can_change not in (None, agent.can_change)):
-        agent.tools = [name for name, tool in TOOLS.items() if can_change or not tool.changes]
-    # "Min kritiker" blir agent-min-kritiker. Prefixet undviker namn som Windows reserverar, till exempel con.
-    plain = unicodedata.normalize("NFKD", f"agent {agent.name}").encode("ascii", "ignore").decode().lower()
-    path = find("agents", id) if id else unused("agents", re.sub(r"[^a-z0-9]+", "-", plain).strip("-"))
-    agent.save(path)
-    return path.stem
-
-async def send(text, id=None):
-    """Lägg till ett meddelande. Utan id skapas ett nytt samtal, så att det aldrig sparas tomma samtal."""
-    require(text.strip(), "Meddelandet är tomt.")
-    path = find("chats", id) if id else unused("chats", datetime.now().strftime("%Y-%m-%d-%H%M%S"))
-    entry = user_entry(text.strip())
-    save_chat([*(load_chat(path) if id else []), entry], path)
-    return {"id": path.stem, "entry": entry}
-
-async def get_chat(id):
-    return load_chat(find("chats", id))
-
-async def get_log(id):
-    """Det senaste i samtalets logg: vad modellen fick och svarade, vad verktygen gjorde och hur lång tid allt tog."""
-    file = find("chats", id).with_suffix(".jsonl")
+def get_log(id: str) -> list[dict]:
+    """The latest part of the chat's log: what the model got and answered, what the tools did and how long everything took."""
+    file = core.find("chats", id).with_suffix(".jsonl")
     return [json.loads(line) for line in file.read_text(encoding="utf-8").splitlines()[-200:]] if file.exists() else []
 
-async def delete(kind, id):
-    path = find(kind, id)
-    path.unlink()
-    if kind == "chats":
-        path.with_suffix(".jsonl").unlink(missing_ok=True)
-        shutil.rmtree(path.with_suffix(""), ignore_errors=True)
+def save_agent(**given) -> str:
+    with core.changing:
+        return core.save_agent(**given)
 
-async def stop(id):  # det som hann skrivas sparas
-    if task := running.get(id):
-        task.cancel()
+def stop(id: str) -> None:  # what has been written so far is saved
+    if id in core.running:
+        core.running[id].stop()
 
-async def decide(id, choice):
-    """Svara på en fråga från en agent: "yes", "no" eller "always"."""
-    if id in asked and not asked[id].done():
-        asked[id].set_result(choice)
+def decide(id: str, choice: str) -> None:
+    """Answer a question from an agent: "yes", "no" or "always"."""
+    if id in asked:
+        asked.pop(id).put(choice)
 
-async def answer(id, agent_id):
-    """Låt en agent svara. Ger en JSON-rad per händelse: "text", "step" och "ask", och sist "entry" eller "error"."""
-    require(id not in running, "En agent svarar redan i samtalet.")
-    chat, agent = load_chat(find("chats", id)), Agent.load(find("agents", agent_id))
-    events: asyncio.Queue[dict | None] = asyncio.Queue()
-    async def confirm(rule, detail):
-        asked[id] = asyncio.get_running_loop().create_future()
-        events.put_nowait({"ask": rule, "detail": detail})
+ACTIONS = {"list_models": list_models, "get_all": get_all, "get_chat": core.load_chat, "get_log": get_log, "save_agent": save_agent,
+           "send": core.send, "delete": core.delete, "stop": stop, "decide": decide}
+
+def explain(error: Exception) -> str:
+    return str(error) if isinstance(error, Problem) else "Something is wrong with the request."
+
+class Request(StreamRequestHandler):  # http.server would take longer to load than all of MooHa
+    def handle(self):
+        with suppress(Stopped):
+            try:
+                self.serve()
+            except Exception as error:
+                self.respond(json.dumps(explain(error)).encode(), status="400 Bad Request")
+
+    def serve(self) -> None:
+        method, path, _ = self.rfile.readline().decode().split()
+        headers = {}
+        while line := self.rfile.readline().decode().strip():
+            name, _, value = line.partition(":")
+            headers[name.lower()] = value.strip()
+        body = self.rfile.read(int(headers.get("content-length", 0)))
+        # Only requests to this computer are let in, not from other websites.
+        require(headers["host"].rpartition(":")[0] in ("localhost", "127.0.0.1"), "Open MooHa through localhost.")
+        if method == "GET":
+            kind = PAGES[name := path[1:] or "index.html"]  # nothing else is ever opened
+            return self.respond((Path(__file__).parent / name).read_bytes(), kind)
+        # Another website cannot send JSON here without the browser asking first.
+        require(method == "POST" and headers["content-type"] == "application/json", "Send JSON.")
+        action, given = path.removeprefix("/api/"), json.loads(body)
+        self.answer(**given) if action == "answer" else self.respond(json.dumps(ACTIONS[action](**given)).encode())
+
+    def write(self, data: bytes) -> None:
         try:
-            choice = await asked[id]
-        finally:
-            del asked[id]
-        if choice == "always":
-            agent.allow.append(rule)
-            path = find("agents", agent_id)
-            saved = Agent.load(path)  # läses om, för inställningarna kan ha ändrats i ett annat fönster
-            saved.allow.append(rule)
-            saved.save(path)
-        return choice in ("yes", "always")
-    async def write():
+            self.wfile.write(data)
+        except OSError:  # the window was closed, so nobody is waiting for the rest
+            raise Stopped
+
+    def respond(self, content: bytes, kind: str = "application/json", status: str = "200 OK") -> None:
+        # no-cache makes changes visible when the page is reloaded.
+        self.write(f"HTTP/1.0 {status}\r\nContent-Type: {kind}\r\nCache-Control: no-cache\r\n\r\n".encode() + content)
+
+    def answer(self, id: str, agent_id: str) -> None:
+        """Let an agent reply. Writes one JSON line per event: "text", "step" and "ask", and finally "entry" or "error"."""
+        def emit(event):
+            self.write(json.dumps(event).encode() + b"\n")
+        def confirm(rule, detail):
+            choice = asked[id] = SimpleQueue()
+            emit({"ask": rule, "detail": detail})
+            with core.running[id].stoppable(lambda: choice.put("no")):
+                return choice.get()
+        def watch():
+            with suppress(OSError):
+                self.connection.recv(1)  # nothing more is sent, so this waits until the window is closed
+            last or stop(id)
+        last = {}
+        self.respond(b"", "application/x-ndjson")
+        Thread(target=watch, daemon=True).start()
         try:
-            if entry := await reply(chat, agent_id, agent, HOME / "chats" / id, events.put_nowait, confirm):
-                path = find("chats", id)
-                save_chat([*load_chat(path), entry], path)  # läses om, för det kan ha ändrats i ett annat fönster
-            events.put_nowait({"entry": entry})
-        except Problem as error:
-            events.put_nowait({"error": str(error)})
-    async def lines():
-        try:
-            while (event := await events.get()) is not None:
-                yield json.dumps(event) + "\n"
-        finally:
-            task.cancel()  # fönstret stängdes, så ingen väntar på resten
-    task = running[id] = asyncio.create_task(write())
-    task.add_done_callback(lambda _: (running.pop(id), events.put_nowait(None)))
-    return StreamingResponse(lines(), media_type="application/x-ndjson")
+            last["entry"] = core.answer(id, agent_id, emit, confirm)
+        except Exception as error:
+            last["error"] = explain(error)
+        emit(last)
 
-ACTIONS = {action.__name__: action for action in (list_models, get_all, save_agent, send, get_chat, get_log, delete, stop, decide, answer)}
+class Server(ThreadingTCPServer):
+    allow_reuse_address, daemon_threads, request_queue_size = os.name != "nt", True, 50
 
-async def api(request):
-    # En annan webbplats kan inte skicka JSON hit utan att webbläsaren frågar först.
-    require(request.headers.get("content-type") == "application/json", "Skicka JSON.")
-    result = await ACTIONS[request.path_params["action"]](**await request.json())
-    return result if isinstance(result, Response) else JSONResponse(result)
+def open_server() -> Server:
+    """On the same port every time if possible, otherwise on any free one."""
+    try:
+        return Server(("127.0.0.1", 8765), Request)
+    except OSError:
+        return Server(("127.0.0.1", 0), Request)
 
-async def page(request):
-    name = request.path_params.get("name", "index.html")
-    # no-cache gör att ändringar syns när sidan laddas om.
-    return Response((Path(__file__).parent / name).read_bytes(), 200, {"Cache-Control": "no-cache"}, PAGES[name])
+class Api:  # what the page can ask the window for, through window.pywebview.api
+    def pick_folder(self) -> str | None:
+        import webview
+        kind = webview.FileDialog.FOLDER if hasattr(webview, "FileDialog") else webview.FOLDER_DIALOG
+        return (webview.windows[0].create_file_dialog(kind) or [None])[0]
 
-def refuse(_, error):
-    return JSONResponse(str(error) if isinstance(error, Problem) else "Något är fel i anropet.", 400)
-
-errors = dict.fromkeys((Problem, ValueError, KeyError, TypeError, AttributeError, Exception), refuse)
-app = Starlette(False, [Route("/api/{action}", api, methods=["POST"]), Route("/", page), Route("/{name}", page)], exception_handlers=errors)
-# Bara anrop till den egna datorn släpps in, inte från andra webbplatser.
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
-
-if __name__ == "__main__":
-    uvicorn.run(app, host="127.0.0.1", port=8000, **OPTIONS)
+def main() -> None:
+    server = open_server()
+    url = f"http://127.0.0.1:{server.server_address[1]}"
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        import webview
+    except ImportError:
+        import webbrowser
+        print(f"MooHa is running at {url}. Press Ctrl+C to quit.")
+        webbrowser.open(url)
+        with suppress(KeyboardInterrupt):
+            while True:
+                sleep(1)
+        return
+    webview.create_window("MooHa", url, width=1200, height=800, min_size=(420, 500), text_select=True, js_api=Api())
+    # private_mode=False makes the window remember which agents are selected.
+    webview.start(private_mode=False, storage_path=str(core.HOME / "webview"))

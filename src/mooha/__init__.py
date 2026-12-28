@@ -1,5 +1,10 @@
+__version__ = "0.3.0"
+
 class Problem(Exception):
-    """Ett fel som är skrivet så att mottagaren, en modell eller användaren, kan göra något åt det."""
+    """An error written so that whoever gets it, a model or the user, can do something about it."""
+
+class Stopped(BaseException):
+    """The user has stopped the reply."""
 
 def require(fine: object, message: str) -> None:
     if not fine:

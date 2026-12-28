@@ -1,163 +1,121 @@
-import asyncio
-import json
-from contextlib import nullcontext
+import json, sys
 
-import httpx
 import pytest
+from conftest import use
 
-from mooha import Problem, core, model
-from mooha.core import Agent, load_chat, load_title, messages_for, reply, save_chat, user_entry
-from mooha.model import BrokenCall, list_models, new_call
-from mooha.tools import TOOLS
-
-def use(name, id="1", **arguments):
-    return [new_call(id, name, json.dumps(arguments))]
+from mooha import Problem, core
+from mooha.model import list_models
 
 READ = use("read_file", path="a.txt")
 
-@pytest.fixture
-def ask(monkeypatch, tmp_path):
-    """Låt en agent svara med det som står i answers, ett svar per anrop till modellen. Ger anropen."""
-    def ask(chat, answers, agent_id="a", on_event=lambda event: None, **settings):
-        seen = []
-        async def stream(agent, messages, tools):
-            seen.append(([dict(message) for message in messages], [tool["function"]["name"] for tool in tools]))
-            for piece in answers[len(seen) - 1]:
-                if isinstance(piece, Exception):
-                    raise piece
-                yield piece
-        async def confirm(rule, detail):
-            return False
-        monkeypatch.setattr(core, "stream", stream)
-        agent = Agent(**{"name": agent_id.upper(), "model": "m", "system_prompt": "Hej", "tools": list(TOOLS)} | settings)
-        chat.append(asyncio.run(reply(chat, agent_id, agent, tmp_path / "state", on_event, confirm)))
-        assert len(seen) == len(answers)
-        return seen
-    return ask
-
 def test_agents_see_the_chat_from_their_own_side(ask):
-    chat = [user_entry("fråga 1")]
-    assert ask(chat, [["ett", " 1"]])[0] == ([{"role": "system", "content": "Hej"}, {"role": "user", "content": "fråga 1"}], [])
-    assert ask(chat, [["två 1"]], "b")[0][0][1]["content"] == "[Användaren]: fråga 1\n\n[A]: ett 1"
-    chat.append(user_entry("fråga 2"))
-    _, *seen_by_a = ask(chat, [["ett 2"]])[0][0]
-    assert [message["role"] for message in seen_by_a] == ["user", "assistant", "user"]
-    assert seen_by_a[2]["content"] == "[B]: två 1\n\n[Användaren]: fråga 2"
+    seen = ask("question 1", ["one", " 1"])
+    assert seen[0].messages == [{"role": "system", "content": "Hi"}, {"role": "user", "content": "question 1"}] and not seen[0].tools
+    assert ask("", ["two 1"], id=ask.id, agent="b")[0].messages[1]["content"] == "[User]: question 1\n\n[A]: one 1"
+    _, *seen_by_a = ask("question 2", ["one 2"], id=ask.id)[0].messages
+    assert [message["role"] for message in seen_by_a] == ["user", "assistant", "user"] and seen_by_a[2]["content"] == "[B]: two 1\n\n[User]: question 2"
 
 def test_agent_reads_a_file_and_then_answers(ask, tmp_path):
-    (tmp_path / "a.txt").write_text("hemligt ord: ko", encoding="utf-8")
-    chat = [user_entry("fråga")]
-    seen = ask(chat, [["Jag tittar.", READ], ["Klart.", {"prompt_tokens": 7}, []]], folder=str(tmp_path))
-    assert (chat[1]["text"], chat[1]["steps"]) == ("Jag tittar.\n\nKlart.", ["Läste a.txt"])
-    assert seen[1][0][-1] == {"role": "tool", "tool_call_id": "1", "content": "hemligt ord: ko"}
-    log = [json.loads(line) for line in (tmp_path / "state.jsonl").read_text(encoding="utf-8").splitlines()]
+    (tmp_path / "a.txt").write_text("secret word: cow", encoding="utf-8")
+    seen = ask("question", ["I will look.", READ], ["Done.", {"usage": {"prompt_tokens": 7}}], folder=str(tmp_path))
+    assert (ask.entry["text"], ask.entry["steps"]) == ("I will look.\n\nDone.", ["Read a.txt"]) and core.load_chat(ask.id)[1] == ask.entry
+    assert seen[1].messages[-1] == {"role": "tool", "tool_call_id": "read_file-1", "content": "secret word: cow"}
+    log = [json.loads(line) for line in (core.HOME / f"chats/{ask.id}.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [entry["kind"] for entry in log] == ["model", "tool", "model"]
-    assert (log[1]["result"], log[2]["usage"], len(log[2]["sent"])) == ("hemligt ord: ko", {"prompt_tokens": 7}, 1)
+    assert (log[1]["result"], log[2]["usage"], len(log[2]["sent"])) == ("secret word: cow", {"prompt_tokens": 7}, 1)
 
 def test_steps_are_limited(ask, tmp_path):
-    chat = [user_entry("fråga")]
-    seen = ask(chat, [[READ], [READ], ["Klart."]], folder=str(tmp_path), max_steps=3)
-    assert [bool(tools) for _, tools in seen] == [True, True, False]
-    assert chat[1]["steps"][-1] == "Nådde gränsen på 3 steg"
+    seen = ask("question", [READ], [READ], ["Done."], folder=str(tmp_path), max_steps=3)
+    assert [bool(question.tools) for question in seen] == [True, True, False] and ask.entry["steps"][-1] == "Reached the limit of 3 steps"
 
 def test_work_is_kept_when_the_server_fails(ask, tmp_path):
-    chat, events = [user_entry("fråga")], []
-    ask(chat, [["Jag tittar.", use("list_files")], [Problem("slut på minne")]], folder=str(tmp_path), on_event=events.append)
-    assert chat[1]["text"] == "Jag tittar.\n\nslut på minne" == "".join(event.get("text", "") for event in events)
-    with pytest.raises(Problem):
-        ask(chat, [[Problem("nere")]])
+    ask("question", ["I will look.", use("list_files")], (500, "out of memory"), folder=str(tmp_path))
+    assert ask.entry["text"] == "I will look.\n\nError from the model server: 500 out of memory" == "".join(event.get("text", "") for event in ask.events)
 
 def test_plan_must_be_finished(ask, tmp_path):
-    chat = [user_entry("bygg")]
-    plan, done = use("make_plan", steps=["ett", "två"]), use("finish_step", result="klart")
-    seen = ask(chat, [[plan], [done], ["Allt är klart!"], ["Jag behöver hjälp."]], folder=str(tmp_path))
-    assert "Nästa steg: två" in seen[3][0][-1]["content"]
-    # Planen finns kvar i nästa svar, och en vanlig fråga leder inte till någon påminnelse.
-    assert "- [x] ett\n- [ ] två" in ask([user_entry("hej")], [["hej"]], folder=str(tmp_path))[0][0][-1]["content"]
-    # Den som bara får läsa kan inte utföra planen.
-    ask(chat, [[plan], ["Här är planen."]], folder=str(tmp_path), tools=["make_plan"])
+    plan, done = use("make_plan", steps=["one", "two"]), use("finish_step", result="done")
+    seen = ask("build", [plan], [done], ["All done!"], ["I need help."], folder=str(tmp_path))
+    assert "Next step: two" in seen[3].messages[-1]["content"]
+    # The plan is still there in the next reply, and an ordinary question does not lead to a reminder.
+    assert "- [x] one\n- [ ] two" in ask("hi", ["hi"], id=ask.id, folder=str(tmp_path))[0].messages[-1]["content"]
+    ask("plan", [plan], ["Here is the plan."], folder=str(tmp_path), tools=["make_plan"])  # an agent that may only read cannot carry it out
 
 def test_changes_are_checked(ask, tmp_path):
-    write = [use("write_file", path="a.txt", content=text) for text in ("fel", "rätt")]
-    settings = {"folder": str(tmp_path), "allow": ["skriv *"], "sandbox": "", "check": "grep rätt a.txt || (echo hittar inte && exit 1)"}
-    chat = [user_entry("skriv")]
-    seen = ask(chat, [[write[0]], ["Klart."], [write[1]], ["Nu så."]], **settings)
-    assert chat[1]["steps"] == ["Skrev a.txt", "Kontrollen hittade fel", "Skrev a.txt", "Kontrollen gick bra"]
-    assert "hittar inte" in seen[1][0][-1]["content"] and "hittar inte" in seen[2][0][-1]["content"]
+    wrong, right = (use("write_file", path="a.txt", content=text) for text in ("wrong", "right"))
+    check = f'"{sys.executable}" -c "import sys; sys.exit(open(\'a.txt\').read() != \'right\' and \'not found\')"'
+    seen = ask("write", [wrong], ["Done."], [right], ["There."], folder=str(tmp_path), allow=["write *", "unsandboxed *"], sandbox="", check=check)
+    assert ask.entry["steps"] == ["Wrote a.txt", "The check found errors", "Wrote a.txt", "The check passed"]
+    assert "not found" in seen[1].messages[-1]["content"] and "not found" in seen[2].messages[-1]["content"]
 
 @pytest.mark.parametrize("written, shown", [
-    ('<tool_call>\n{"name": "read_file", "arguments": {"path": "a.txt"}}\n</tool_call>', "Klart."),
-    ('{"name": "read_file", "parameters": {"path": "a.txt"}}', "Klart."),
-    ('Jag tittar. <tool_call>{"name": "read_file", "arguments": "{\'path\': \'a.txt\'}"}', None)])  # fmt: skip
+    ('<tool_call>\n{"name": "read_file", "arguments": {"path": "a.txt"}}\n</tool_call>', "Done."),
+    ('{"name": "read_file", "parameters": {"path": "a.txt"}}', "Done."),
+    ('I will look. <tool_call>{"name": "read_file", "arguments": "{\'path\': \'a.txt\'}"}', None)])
 def test_calls_written_as_text(ask, tmp_path, written, shown):
-    (tmp_path / "a.txt").write_text("ko")
-    chat = [user_entry("fråga")]
-    seen = ask(chat, [[*written, []], ["Klart."]], folder=str(tmp_path))
-    assert seen[1][0][-1]["content"] == "ko" and chat[1]["text"] == (shown or f"{written}\n\nKlart.")
+    (tmp_path / "a.txt").write_text("cow")
+    assert ask("question", [*written], ["Done."], folder=str(tmp_path))[1].messages[-1]["content"] == "cow"
+    assert ask.entry["text"] == (shown or f"{written}\n\nDone.")
 
 def test_broken_calls_can_be_repeated(ask, tmp_path):
-    folder, chat = str(tmp_path), [user_entry("fråga")]
-    answers = [[BrokenCall("trasigt")], ["<tool_call>{oj</tool_call>", []], [[new_call("1", "read_file", '{"path":')]], ["{inte JSON}", []]]
-    seen = ask(chat, answers, folder=folder)
-    assert "trasigt" in seen[1][0][-1]["content"] and "inte giltig JSON" in seen[2][0][-1]["content"]
-    assert "Fel:" in seen[3][0][-1]["content"] and seen[3][0][-2]["tool_calls"][0]["function"]["arguments"] == "{}"
-    assert chat[1]["text"].endswith("{inte JSON}")
+    broken = [{"index": 0, "id": "1", "function": {"name": "read_file", "arguments": '{"path":'}}]
+    seen = ask("question", (500, "error parsing tool call: raw='{'"), ["<tool_call>{oops</tool_call>"], [broken], ["{not JSON}"], folder=str(tmp_path))
+    assert "raw=" in seen[1].messages[-1]["content"] and "not valid JSON" in seen[2].messages[-1]["content"]
+    assert "Error:" in seen[3].messages[-1]["content"] and seen[3].messages[-2]["tool_calls"][0]["function"]["arguments"] == "{}"
+    assert ask.entry["text"].endswith("{not JSON}")
 
-def test_long_chats_are_summarized(ask, tmp_path):
-    chat = [user_entry("x" * 9000), user_entry("ja") | {"author": "a"}, user_entry("sista frågan")]
-    seen = ask(chat, [["Kort."], ["Svar."]], context=3000, tools=[])
-    assert len(seen[0][0][1]["content"]) < 6100  # även det som ska sammanfattas måste få plats
-    assert "Kort." in seen[1][0][1]["content"] and "sista frågan" in seen[1][0][1]["content"] and len(seen[1][0]) == 2
-    messages, _ = messages_for("b", [*chat, user_entry("mer")])  # sammanfattningen gäller även för andra och nästa gång
-    assert len(messages) == 1 and "Kort." in messages[0]["content"] and "xxx" not in messages[0]["content"]
+def test_long_chats_are_summarized(ask):
+    ask("x" * 9000, ["yes"], context=9000)
+    first, second = ask("last question", ["Short."], ["Answer."], id=ask.id, context=3000, tools=[])
+    assert len(first.messages[1]["content"]) < 6100  # what is to be summarized has to fit as well
+    assert "Short." in second.messages[1]["content"] and "last question" in second.messages[1]["content"] and len(second.messages) == 2
+    _, message = ask("more", ["fine"], id=ask.id, agent="b")[0].messages  # the summary also applies to others and to the next time
+    assert "Short." in message["content"] and "xxx" not in message["content"]
 
 def test_old_results_are_cleared_first(ask, tmp_path):
     (tmp_path / "a.txt").write_text("x" * 1800)
-    chat = [user_entry("läs")]
-    seen = ask(chat, [[READ], [READ], [READ], ["Klart."]], context=3000, folder=str(tmp_path), tools=["read_file"])
-    assert [message["content"][:3] for message in seen[-1][0] if message["role"] == "tool"] == ["[Re", "[Re", "xxx"]
-    assert "summary" not in chat[1]
+    seen = ask("read", [READ], [READ], [READ], ["Done."], context=3000, folder=str(tmp_path), tools=["read_file"])
+    assert [message["content"][:3] for message in seen[-1].messages if message["role"] == "tool"] == ["[Cl", "[Cl", "xxx"] and "summary" not in ask.entry
 
 def part(id=None, name=None, arguments=""):
-    return {"tool_calls": [{"index": 0, "id": id, "function": {"name": name, "arguments": arguments}}]}
+    return [{"index": 0, "id": id, "function": {"name": name, "arguments": arguments}}]
 
-@pytest.mark.parametrize("status, chunks, expected", [
-    (200, [{"content": ""}, {"reasoning": "hmm"}, {"content": "hej "}, {"content": "då"}], "hej då"),
-    (200, [part("a", "x", "{}"), part("b", "y", "{}")], [("a", "x", "{}"), ("b", "y", "{}")]),
-    (200, [part("a", "x", '{"p'), part(arguments='": 1}')], [("a", "x", '{"p": 1}')]),
-    (200, [{"content": "hej"}, {"error": {"message": "slut på minne"}}], Problem("slut på minne")),
-    (404, [], Problem("ollama pull m")),
-    (400, [{"error": "m does not support tools"}], Problem("kan inte använda verktyg")),
-    (500, [{"error": "error parsing tool call: raw='{'"}], BrokenCall("raw=")),
-])  # fmt: skip
-def test_stream(monkeypatch, status, chunks, expected):
-    events = [chunk if "error" in chunk else {"choices": [{"delta": chunk}]} for chunk in chunks]
-    body = "".join(f"data: {json.dumps(event)}\n\n" for event in events) + "data: [DONE]\n\n"
-    transport = httpx.MockTransport(lambda request: httpx.Response(status, text=body))
-    monkeypatch.setattr(model, "client", lambda server: httpx.AsyncClient(transport=transport, base_url=server))
-    async def collect():
-        *texts, calls = [piece async for piece in model.stream(Agent("A", "m", "", []), [], [])]
-        return "".join(texts) or [(call["id"], *call["function"].values()) for call in calls]
-    with pytest.raises(type(expected), match=str(expected)) if isinstance(expected, Problem) else nullcontext():
-        assert asyncio.run(collect()) == expected
+def test_calls_arrive_whole_or_in_parts(ask, tmp_path):
+    for name in "ab":
+        (tmp_path / name).write_text(f"this is {name}")
+    parts = [part("1", "read_file", '{"path": '), part(arguments='"a"}'), part("2", "read_file", '{"path": "b"}')]
+    seen = ask("read", ["", {"choices": [{"delta": {"reasoning": "hmm"}}]}, *parts], ["Done."], folder=str(tmp_path))
+    assert [(message["tool_call_id"], message["content"]) for message in seen[1].messages[-2:]] == [("1", "this is a"), ("2", "this is b")]
 
-def test_nothing_goes_to_the_cloud(monkeypatch):
-    sent = []
-    models = {"data": [{"id": "b"}, {"id": "stor:120b-cloud"}, {"id": "a"}]}
-    transport = httpx.MockTransport(lambda request: sent.append(request) or httpx.Response(200, json=models))
-    monkeypatch.setattr(model, "client", lambda server: httpx.AsyncClient(transport=transport, base_url=server))
-    assert asyncio.run(list_models("http://192.168.1.5:8080/v1")) == ["a", "b"]
+@pytest.mark.parametrize("answer, expected", [
+    (["hi", {"error": {"message": "out of memory"}}], "out of memory"), ((404, ""), "ollama pull m"), ((400, "m does not support tools"), "cannot use tools")])
+def test_errors_from_the_model_server(ask, answer, expected):
+    with pytest.raises(Problem, match=expected):
+        ask("question", answer)
+
+def test_nothing_goes_to_the_cloud(ask, model):
+    model.answers[:] = [(200, json.dumps({"data": [{"id": "b"}, {"id": "big:120b-cloud"}, {"id": "a"}]}))]
+    assert list_models(model.url) == ["a", "b"] and model.seen[0].path == "/v1/models"
     for server in ("https://8.8.8.8/v1", "http://[2606:4700::1111]/v1"):
         with pytest.raises(Problem, match="internet"):
-            asyncio.run(list_models(server))
-    with pytest.raises(Problem, match="molnet"):
-        asyncio.run(anext(model.stream(Agent("A", "stor:120b-cloud", "", []), [], [])))
-    assert len(sent) == 1
+            list_models(server)
+    with pytest.raises(Problem, match="cloud"):
+        ask("question", model="big:120b-cloud")
+    with pytest.raises(Problem, match="Cannot reach"):
+        list_models("http://127.0.0.1:9/v1")
+    assert len(model.seen) == 0
 
-def test_files_survive_saving(tmp_path):
-    chat = [user_entry("Åäö 🐄\nrad 2"), user_entry("mer")]
-    save_chat(chat, tmp_path / "c.json")
-    assert (load_chat(tmp_path / "c.json"), load_title(tmp_path / "c.json", 0)) == (chat, "Åäö 🐄")
-    agent = Agent("Örjan 🐄", "m", 'Rad 1\n\t"åäö" \\ \x01', ["read_file"], 3, 1e-07, True, "C:\\ko", allow=["kör ls *", "skriv ö"])
-    agent.save(tmp_path / "a.toml")
-    assert Agent.load(tmp_path / "a.toml") == agent
+def test_files_survive_saving(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "HOME", tmp_path / "home")
+    id = core.send("Éñü 🐄 \"x\" \\\nline 2")["id"]
+    assert core.load_title(core.find("chats", id), 0) == 'Éñü 🐄 "x" \\' and core.load_chat(id)[0]["text"].endswith("\\\nline 2")
+    agent = core.Agent(**core.BLANK | {"name": "Zoë 🐄", "system_prompt": 'Line 1\n\t"éñü" \\ \x01', "temperature": 1e-07, "folder": "C:\\cow", "allow": ["run ls *", "write ü"]})
+    core.store_agent(tmp_path / "a.toml", agent)
+    assert core.load_agent(tmp_path / "a.toml") == agent
+
+def test_the_first_agent(tmp_path, monkeypatch):
+    monkeypatch.setattr(core, "HOME", tmp_path / "home")
+    core.prepare()
+    assert core.load_agent(core.find("agents", "assistant")).name == "Assistant"
+    core.delete("agents", "assistant")
+    core.prepare()  # it does not come back when the user has deleted it
+    assert not list((tmp_path / "home/agents").iterdir())

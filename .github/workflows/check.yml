@@ -1,0 +1,93 @@
+# Tests every change on Windows, macOS and Linux, and builds the program for all three. When a new version
+# reaches main, it is published under Releases and on PyPI, which has to know this repository, this file and the environment pypi as a trusted publisher.
+name: Check
+on: [push, pull_request]
+permissions:
+  contents: read
+concurrency: {group: "${{ github.ref }}", cancel-in-progress: true}
+jobs:
+  test:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+        python: ["3.11", "3.14"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: {python-version: "${{ matrix.python }}"}
+      - run: pip install -e ".[dev]"
+      - if: runner.os == 'Linux'
+        run: docker build --tag mooha-sandbox - < src/mooha/Dockerfile
+      - run: python -m pytest -rs --durations=5 -o faulthandler_timeout=100 -o faulthandler_exit_on_timeout=true
+  build:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: {python-version: "3.13"}
+      - run: pip install ".[app]"
+      - run: pyinstaller --noconfirm --log-level WARN packaging/mooha.spec
+      - run: python packaging/pack.py
+      - if: runner.os == 'Windows'
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --yes --no-progress }
+          & $iscc /Q packaging\setup.iss
+          if ($LASTEXITCODE -ne 0) { throw "The installer could not be built." }
+          Start-Process -Wait dist\MooHa-windows-amd64-setup.exe /VERYSILENT
+          if (-not (Test-Path "$env:LOCALAPPDATA\Programs\MooHa\MooHa.exe")) { throw "MooHa was not installed." }
+      - uses: actions/upload-artifact@v7
+        with: {name: "MooHa-${{ runner.os }}", path: "dist/MooHa-*", if-no-files-found: error}
+  installer:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: {python-version: "3.13"}
+      - run: python -m venv .venv
+      - run: powershell -ExecutionPolicy Bypass -File install.ps1
+      - run: if (-not (Test-Path "$env:LOCALAPPDATA\Programs\MooHa\MooHa.exe")) { throw "MooHa was not installed." }
+  release:
+    if: github.ref == 'refs/heads/main'
+    needs: [test, build, installer]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env: {GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}"}
+    outputs: {new: "${{ steps.version.outputs.new }}"}
+    steps:
+      - uses: actions/checkout@v7
+      - id: version
+        run: |
+          tag=v$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' src/mooha/__init__.py)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          gh release view "$tag" || echo "new=true" >> "$GITHUB_OUTPUT"
+      - if: steps.version.outputs.new
+        uses: actions/download-artifact@v8
+        with: {path: programs, merge-multiple: true}
+      - if: steps.version.outputs.new
+        run: gh release create "${{ steps.version.outputs.tag }}" programs/MooHa-* --generate-notes --target "$GITHUB_SHA"
+  pypi:
+    needs: release
+    if: needs.release.outputs.new
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - run: pipx run build
+      - uses: pypa/gh-action-pypi-publish@release/v1

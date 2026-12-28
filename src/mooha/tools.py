@@ -1,185 +1,165 @@
-"""Verktygen som en agent kan använda. De når bara agentens mapp och samtalets egna anteckningar, se bench.py."""
-import html
-import inspect
+"""The tools that an agent can use. They only reach the agent's folder and the chat's own notes, see bench.py."""
 import os
-import re
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections import namedtuple
+from functools import lru_cache
 from pathlib import Path
 
-from mooha import Problem, require, sandbox
+from mooha import Problem, documents, require
 
-MAX_ENTRIES = 200
-MAX_BYTES = 10_000_000
-SKIPPED = {".git", ".venv", "venv", "node_modules", "__pycache__", "dist", "build"}  # genomsöks inte
-
-@dataclass
-class Tool:
-    function: Callable  # får arbetsbänken och sedan argumenten
-    label: str  # visas i samtalet, med argumenten ifyllda
-    parameters: dict
-    description: str
-    changes: bool = False  # kan ändra något. Då är det användaren som bestämmer om agenten får ha verktyget.
-
+MAX_ENTRIES, MAX_BYTES = 200, 10_000_000
+SKIPPED = {".git", ".venv", "venv", "node_modules", "__pycache__", "dist", "build"}  # not searched
+# The function takes the workbench and then the arguments. The label is shown in the chat. The tool needs that the agent has a "folder",
+# or that the user has turned on "can_change" or "can_browse" in its settings.
+Tool = namedtuple("Tool", "function label parameters description needs", defaults=[""])
 TOOLS: dict[str, Tool] = {}
 
-def tool(label: str, changes: bool = False, **properties):
-    """Gör en funktion till ett verktyg. Dess docstring är beskrivningen som modellen får."""
+def tool(label: str, needs: str = "", **properties):
+    """Turn a function into a tool. Its docstring is the description that the model gets."""
+    required = [name for name, about in properties.items() if "default" not in about]
     def add(function):
-        given = inspect.signature(function).parameters
-        required = [name for name in properties if given[name].default is inspect.Parameter.empty]
-        parameters = {"type": "object", "properties": properties, "required": required}
-        TOOLS[function.__name__] = Tool(function, label, parameters, inspect.getdoc(function), changes)
+        TOOLS[function.__name__] = Tool(function, label, {"type": "object", "properties": properties, "required": required}, function.__doc__, needs)
         return function
     return add
 
 def text(description: str, **more) -> dict:
-    return {"type": "string", "description": description, **more}
+    return {"type": "string", "description": description} | more
 
-FILE = text("Sökväg inom mappen, till exempel src/main.py")
-FOLDER = text("Undermapp. Utelämna för hela mappen.", default=".")
-
-def load(path: str | Path) -> bytes:
-    with open(path, "rb") as file:
-        data = file.read(MAX_BYTES + 1)
-    return data if len(data) <= MAX_BYTES else b"\0"  # för stora filer räknas inte som text
+FILE, FOLDER = text("Path inside the folder, for example src/main.py"), text("Subfolder. Leave out for the whole folder.", default=".")
 
 def decode(data: bytes) -> tuple[str, str]:
-    """Texten i en fil och hur den är kodad."""
-    require(b"\0" not in data, "Filen är för stor eller innehåller inte text.")
+    """The text in a file and how it is encoded."""
+    require(b"\0" not in data, "The file does not contain text.")
     encoding = "utf-8-sig" if data.startswith(b"\xef\xbb\xbf") else "utf-8"
     try:
         return data.decode(encoding), encoding
     except UnicodeDecodeError:
-        return data.decode("cp1252", errors="replace"), "cp1252"  # vanligt i äldre Windowsfiler
+        return data.decode("cp1252", errors="replace"), "cp1252"  # common in older Windows files
 
-@tool("Tittade i {path}", path=FOLDER)
+def load(path: str | Path, changed: int = 0) -> bytes:
+    """What is in a file, or the text in a document such as a PDF."""
+    if os.path.splitext(path)[1].lower() in documents.KINDS:
+        return documents.text_in(Path(path), changed or os.stat(path).st_mtime_ns).encode()
+    with open(path, "rb", 0) as file:
+        require(os.fstat(file.fileno()).st_size <= MAX_BYTES, "The file is too large.")
+        return file.read()
+
+@tool("Looked in {path}", "folder", path=FOLDER)
 def list_files(bench, path="."):
-    """Visa filer och undermappar i en mapp."""
+    """List the files and subfolders in a folder."""
     folder = bench.resolve(path)
-    require(folder.is_dir(), "Mappen finns inte.")
-    entries = sorted(os.scandir(folder), key=lambda entry: (entry.is_file(), entry.name.lower()))
-    names = [entry.name + "/" * entry.is_dir() for entry in entries[:MAX_ENTRIES]]
-    return "\n".join(names + ["[Fler visas inte]"] * (len(entries) > MAX_ENTRIES)) or "[Mappen är tom]"
+    require(folder.is_dir(), "The folder does not exist.")
+    names = [entry.name + "/" * entry.is_dir() for entry in sorted(os.scandir(folder), key=lambda entry: (entry.is_file(), entry.name.lower()))]
+    return "\n".join(names[:MAX_ENTRIES] + ["[More are not shown]"] * (len(names) > MAX_ENTRIES)) or "[The folder is empty]"
 
-@tool("Läste {path}", path=FILE, start_line={"type": "integer", "description": "Första raden att läsa", "default": 1})
+@tool("Read {path}", path=FILE, start_line={"type": "integer", "description": "The first line to read", "default": 1})
 def read_file(bench, path, start_line=1):
-    """Läs en textfil, en bit i taget."""
-    file, limit = bench.resolve(path), bench.limit
-    require(file.is_file(), "Filen finns inte. Använd list_files för att se vad som finns.")
+    """Read a file, one part at a time. Works for text, PDF, Word, PowerPoint and OpenDocument."""
+    file, limit, shown = bench.resolve(path), bench.limit, []
+    require(file.is_file(), "The file does not exist. Use list_files to see what there is.")
     lines = decode(load(file))[0].splitlines()
     first = end = max(start_line, 1) - 1
-    require(first < max(len(lines), 1), f"Filen har bara {len(lines)} rader.")
-    shown, length = [], 0
-    while end < len(lines) and (end == first or length + len(lines[end]) <= limit):
-        shown.append(lines[end][:limit] + (" [raden är avkortad]" if len(lines[end]) > limit else ""))
-        length += len(shown[-1]) + 1
+    require(first < max(len(lines), 1), f"The file only has {len(lines)} lines.")
+    while end < len(lines) and (end == first or limit >= len(lines[end])):
+        shown.append(lines[end][:limit] + (" [the line is cut off]" if len(lines[end]) > limit else ""))
+        limit -= len(shown[-1]) + 1
         end += 1
-    if end < len(lines):
-        shown.append(f"[Rad {first + 1} till {end} av {len(lines)}. Läs vidare med start_line={end + 1}.]")
-    return "\n".join(shown) or "[Filen är tom]"
+    more = [f"[Lines {first + 1} to {end} of {len(lines)}. Continue with start_line={end + 1}.]"] if end < len(lines) else []
+    return "\n".join(shown + more) or "[The file is empty]"
 
 def files_in(folder: str | Path, shown: str = ""):
-    """Alla filer i en mapp och dess undermappar, och namnen som modellen ser. Länkar följs inte, för de kan peka ut ur mappen."""
+    """All files in a folder and its subfolders: the path, the name that the model sees and facts such as when it changed.
+    Links are not followed, because they may lead out of the folder."""
     try:
         entries = sorted(os.scandir(folder), key=lambda entry: entry.name)
     except OSError:
-        return  # en låst mapp ska inte stoppa sökningen
+        return  # a locked folder should not stop the search
     for entry in entries:
         if entry.is_file(follow_symlinks=False):
-            yield entry.path, shown + entry.name
+            yield entry.path, shown + entry.name, entry.stat(follow_symlinks=False)
         elif entry.is_dir(follow_symlinks=False) and entry.name not in SKIPPED:
             yield from files_in(entry.path, f"{shown}{entry.name}/")
 
-@tool("Sökte efter {query}", query=text("Texten att leta efter, ordagrant"), path=FOLDER)
+def lowered(path: str, changed: int, size: int) -> bytes:
+    """What is in a file, in lower case, or nothing if it is not text."""
+    try:
+        data = load(path, changed)
+    except (OSError, Problem):
+        return b""
+    return b"" if b"\0" in data else data.lower()
+
+remembered = lru_cache(10_000)(lowered)  # a new size or time of change reads the file again
+
+@tool("Searched for {query}", query=text("The exact text to look for"), path=FOLDER)
 def search_files(bench, query, path="."):
-    """Sök i filernas namn och innehåll, även i undermappar. Stora och små bokstäver spelar ingen roll."""
-    start, wanted, found = bench.resolve(path), query.lower(), []
-    require(start.exists() and wanted, "Ange en text att söka efter, och en fil eller mapp som finns.")
-    shown = Path(path).as_posix()
-    for file, name in [(start, shown)] if start.is_file() else files_in(start, "" if shown == "." else f"{shown}/"):
+    """Search the names and contents of files and documents, including subfolders. Upper and lower case do not matter."""
+    start, wanted, found, shown = bench.resolve(path), query.lower(), [], Path(path).as_posix()
+    require(start.exists() and wanted, "Give a text to search for, and a file or folder that exists.")
+    quick = wanted.encode() if wanted.isascii() else b""  # comparing bytes rules out almost all files before they are decoded
+    for file, name, about in [(start, shown, start.stat())] if start.is_file() else files_in(start, "" if shown == "." else f"{shown}/"):
         found += [name] if wanted in name.lower() else []
-        try:
-            data = load(file)
-        except OSError:
-            continue
-        # Den snabba jämförelsen av byte sållar bort nästan alla filer innan de tolkas.
-        if b"\0" not in data and (not wanted.isascii() or wanted.encode() in data.lower()):
-            lines = enumerate(decode(data)[0].splitlines(), 1)
+        data = (remembered if about.st_size < 20_000 else lowered)(file, about.st_mtime_ns, about.st_size)  # at most 200 MB is remembered
+        if data and quick in data:
+            lines = enumerate(decode(load(file, about.st_mtime_ns))[0].splitlines(), 1)
             found += [f"{name}:{number}: {line.strip()[:200]}" for number, line in lines if wanted in line.lower()]
         if len(found) > MAX_ENTRIES:
-            return "\n".join([*found[:MAX_ENTRIES], "[Fler visas inte. Sök efter något mer exakt.]"])
-    return "\n".join(found) or "[Inga träffar]"
+            return "\n".join([*found[:MAX_ENTRIES], "[More are not shown. Search for something more specific.]"])
+    return "\n".join(found) or "[No matches]"
 
-@tool("Gjorde en plan:\n{steps}", steps={"type": "array", "items": {"type": "string"}, "description": "Stegen i ordning"})
+@tool("Made a plan:\n{steps}", steps={"type": "array", "items": {"type": "string"}, "description": "The steps in order"})
 def make_plan(bench, steps):
-    """Skriv en plan innan du börjar med något som kräver flera steg. Den ersätter en tidigare plan."""
-    require(isinstance(steps, list) and steps, "Ange stegen som en lista med texter.")
+    """Write a plan before you start on something that takes several steps. It replaces any earlier plan."""
+    require(isinstance(steps, list) and steps, "Give the steps as a list of texts.")
     bench.note("plan.md", "".join(f"- [ ] {' '.join(str(step).split())}\n" for step in steps), "w")
-    return "Planen är sparad. Gör ett steg i taget och bocka av det med finish_step."
+    return "The plan is saved. Do one step at a time and tick it off with finish_step."
 
-@tool("Klar med ett steg: {result}", result=text("Vad som gjordes, och hur du vet att det fungerar"))
+@tool("Finished a step: {result}", result=text("What was done, and how you know that it works"))
 def finish_step(bench, result):
-    """Bocka av nästa steg i planen. Gör det först när steget verkligen är klart."""
+    """Tick off the next step in the plan. Only do this when the step is really done."""
     plan = bench.recall("plan.md")
-    require("- [ ] " in plan, "Planen har inga steg kvar.")
-    plan = plan.replace("- [ ] ", "- [x] ", 1)
-    bench.note("plan.md", plan, "w")
-    return plan
+    require("- [ ] " in plan, "The plan has no steps left.")
+    return bench.note("plan.md", plan.replace("- [ ] ", "- [x] ", 1), "w")
 
-@tool("Antecknade: {note}", note=text("En kort anteckning"))
+@tool("Noted: {note}", note=text("A short note"))
 def remember(bench, note):
-    """Spara något du behöver minnas senare. Anteckningarna finns kvar när äldre delar av samtalet har rensats."""
-    bench.note("anteckningar.md", f"- {' '.join(note.split())}\n")
-    return "Sparat."
+    """Save something you need to remember later. The notes remain when older parts of the chat have been cleared."""
+    return bench.note("notes.md", f"- {' '.join(note.split())}\n")
 
 def fit(new: str, old: str) -> str:
-    """Samma radslut i den nya texten som i den gamla."""
+    """The same line endings in the new text as in the old one."""
     new = new.replace("\r\n", "\n")
     return new.replace("\n", "\r\n") if "\r\n" in old else new
 
-@tool("Skrev {path}", True, path=FILE, content=text("Hela filens innehåll"))
-async def write_file(bench, path, content):
-    """Skapa en textfil, eller ersätt allt i den. Använd hellre edit_file för att ändra i en fil som finns."""
-    return await bench.write(path, lambda old: fit(content, old))
+@tool("Wrote {path}", "can_change", path=FILE, content=text("The entire contents of the file"))
+def write_file(bench, path, content):
+    """Create a text file, or replace everything in it. Prefer edit_file for changing a file that exists."""
+    return bench.write(path, lambda old: fit(content, old))
 
-@tool("Ändrade {path}", True, path=FILE, old_text=text("Texten som ska bort, exakt som i filen"), new_text=text("Texten som ska dit i stället"))
-async def edit_file(bench, path, old_text, new_text):
-    """Byt ut en bit av en textfil."""
+@tool("Changed {path}", "can_change", path=FILE, old_text=text("The text to remove, exactly as in the file"), new_text=text("The text to put there instead"))
+def edit_file(bench, path, old_text, new_text):
+    """Replace a part of a text file."""
     def change(old):
         wanted = fit(old_text, old)
         places = old.count(wanted) if wanted else 0
-        require(places == 1, f"old_text finns på {places} ställen i filen, men måste finnas på exakt ett. Läs filen och ta med fler rader.")
+        require(places == 1, f"old_text is in {places} places in the file, but must be in exactly one. Read the file and include more lines.")
         return old.replace(wanted, fit(new_text, old))
-    return await bench.write(path, change)
+    return bench.write(path, change)
 
-@tool("Körde {command}", True, command=text("Kommandot, till exempel python -m pytest"))
-async def run_command(bench, command):
-    """Kör ett kommando i mappen, till exempel för att testa kod. Det kan inte ta emot inmatning."""
-    await bench.ask(f"kör {command}", command)
-    output, code = await sandbox.run(command, bench.folder, bench.agent.sandbox)
-    return f"{output}\n[{'Avbröts, för det tog för lång tid eller skrev för mycket' if code is None else f'Slutkod {code}'}]"
+@tool("Ran {command}", "can_change", command=text("The command, for example python -m pytest"))
+def run_command(bench, command):
+    """Run a command in the folder, for example to test code. It cannot take input."""
+    if bench.agent.sandbox:
+        bench.ask(f"{'online' if bench.agent.network else 'run'} {command}", command)
+    return bench.execute(command)
 
-@tool("Hämtade {url}", True, url=text("Hela adressen, som börjar med https://"))
-async def fetch_url(bench, url):
-    """Hämta en webbsida som text."""
-    import httpx
-    async with httpx.AsyncClient(timeout=30) as web:
-        for _ in range(5):
-            host = httpx.URL(url).host
-            require(host and url.startswith(("http://", "https://")), "Ange en hel adress, till exempel https://example.com/sida.")
-            await bench.ask(f"hämta {host}", url)  # frågar igen om sidan skickar vidare till en annan plats
-            async with web.stream("GET", url) as response:
-                if response.next_request:
-                    url = str(response.next_request.url)
-                    continue
-                data = b""
-                async for part in response.aiter_bytes():
-                    data += part
-                    require(len(data) <= MAX_BYTES, "Sidan är för stor.")
-                page = data.decode(response.charset_encoding or "utf-8", errors="replace")
-                if "html" in response.headers.get("content-type", ""):
-                    page = html.unescape(re.sub(r"(?is)<(script|style)\b.*?</\1>|<[^>]+>", " ", page))
-                    page = re.sub(r"[ \t]+", " ", re.sub(r"\s*\n\s*", "\n", page)).strip()
-                return page if response.is_success else f"[Kod {response.status_code}]\n{page}"
-    raise Problem("Adressen skickar vidare för många gånger.")
+@tool("Searched the web for {query}", "can_browse", query=text("What to search for"))
+def search_web(bench, query):
+    """Search the web. Read the best results with fetch_url before you answer."""
+    from mooha import web  # takes time to load, so it waits until it is needed
+    return web.search(bench, query)
+
+@tool("Read {url}", "can_browse", url=text("The full address, starting with https://"),
+      links={"type": "boolean", "description": "Also show where the links on the page lead", "default": False})
+def fetch_url(bench, url, links=False):
+    """Read a web page or a PDF on the web."""
+    from mooha import web
+    return web.read(bench, url, links)

@@ -6,7 +6,6 @@ build/
 dist/
 *.gguf
 *.safetensors
-# Samtal och egna agenter stannar på datorn. Bara startagenten följer med repot.
+# Chats and agents stay on your computer.
 /chats/
-agents/*
-!agents/assistent.toml
+/agents/
