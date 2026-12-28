@@ -53,6 +53,9 @@ Click **New agent** to add one, or **⋯** to change one. Each agent is a `.toml
 
 ### Main agent and subagents
 Turn on **Main agent leads** above the list of agents. The first agent you pick is then the main agent (★), and the others you pick are its subagents. Click ☆ to let another one lead.
+
+![A planner has let a coder fix an error, and tells the user what was done](https://raw.githubusercontent.com/PowerNible/MooHa/main/docs/main-agent.png)
+
 - **Tasks:** the main agent can do things itself, or give tasks to its subagents, one at a time. Each task is a card in its reply. Click a card to see what the subagent did and answered.
 - **What subagents know:** only their task, not the chat. That leaves more room in the memory of a small model. A subagent cannot give tasks to others.
 - **What subagents may do:** what their own settings say. If only one of them can change files, only that one does. You see who is asking, and **Always allow** only counts for that agent.
