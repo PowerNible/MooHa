@@ -110,7 +110,7 @@ def test_stop_keeps_what_was_written(call, model, tmp_path, answer, wait, saved,
     assert id not in core.running and [entry["text"] for entry in call("get_chat", id=id)] == saved
 
 def test_the_window_gets_what_a_team_does(call, model):
-    model.answers[:] = [[use("suggest_subagent", name="Tester", reason="Why", role="You test.")], [use("delegate", agent="Tester", task="Test it")], ["Fine."], ["Done."]]
+    model.answers[:] = [[use("create_subagent", name="Tester", role="You test.", task="Test it")], ["Fine."], ["Done."]]
     agent_id = call("save_agent", **SETTINGS, server=model.url)
     id, events = call("send", text="question")["id"], []
     answer = threading.Thread(target=lambda: events.extend(call("answer", id=id, agent_id=agent_id, team=[])))
@@ -120,7 +120,7 @@ def test_the_window_gets_what_a_team_does(call, model):
     call("decide", id=id, choice="yes")
     answer.join(5)
     task = {"author": "agent-tester", "name": "Tester", "text": "", "steps": [], "task": "Test it", "done": False}
-    assert events[:-1] == [{"ask": "create Tester", "detail": "Why\nYou test."}, {"step": "Added Tester as a subagent", "added": "agent-tester"},
+    assert events[:-1] == [{"ask": "create Tester", "detail": "Test it\nYou test."}, {"step": "Added Tester as a subagent", "added": "agent-tester"},
                            {"step": task}, {"text": "Fine."}, {"done": True}, {"text": "Done."}]
     assert call("get_chat", id=id)[1] == events[-1]["entry"] and events[-1]["entry"]["steps"][1] == task | {"text": "Fine.", "done": True}
     assert [agent["id"] for agent in call("get_all")["agents"]] == ["agent-tester", agent_id]

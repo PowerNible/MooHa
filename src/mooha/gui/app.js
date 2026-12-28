@@ -173,10 +173,10 @@ const choices = given => Object.entries(given).map(([choice, label]) => html`<bu
 const question = ({ ask, detail }, name) => html`<div class="ask" role="alert"><p>${name ? t(`May ${name} do this?`) : t("May the agent do this?")} <code>${ask}</code></p>
   <pre>${(ask.startsWith("fetch ") ? t(detail) : detail).split("\n").map(line => html`<div class="${ask.startsWith("write ") ? { "+": "added", "-": "removed" }[line[0]] : ""}">${line || " "}</div>`)}</pre>
   ${choices({ yes: t("Allow"), always: t("Always allow"), no: t("Deny") })}</div>`;
-// The main agent wants another subagent, either one that exists or a new one with a role that it has written.
+// The main agent wants to give a task to someone who is not in the team, or to a new agent with a role that it has written.
 function suggestion({ ask, detail }, name, folder) {
-  const who = ask.replace(/^\S+ /, ""), [reason, role] = detail.split(/\n([^]*)/);
-  return html`<div class="ask" role="alert"><p>${role ? t(`${name} suggests a new subagent, ${who}`) : t(`${name} suggests ${who} as a subagent`)}</p><blockquote>${reason}</blockquote>
+  const who = ask.replace(/^\S+ /, ""), [task, role] = detail.split(/\n([^]*)/);
+  return html`<div class="ask" role="alert"><p>${role ? t(`${name} suggests a new subagent, ${who}`) : t(`${name} suggests ${who} as a subagent`)}</p><blockquote>${t("Task")}: ${task}</blockquote>
     ${role ? html`<blockquote>${t("Role")}: ${role}</blockquote><p class="caption">${folder ? t(`It gets the same model and folder as ${name}, but can only read until you change its settings.`)
     : t(`It gets the same model as ${name}, but no folder until you choose one in its settings.`)}</p>` : ""}${choices({ yes: role ? t("Create") : t("Add"), no: t("No thanks") })}</div>`;
 }

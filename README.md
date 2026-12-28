@@ -17,7 +17,7 @@ Run AI agents on your own computer. Give each agent a role and a model, and let 
 - **In English or Swedish.** Choose the language of the window at the bottom of the sidebar.
 
 ## Getting started
-1. Install [Ollama](https://ollama.com/download) and get a model. The starter agent uses `ollama pull qwen3.5:9b` (7.6 GB). On a smaller machine, pull a smaller model and select it in the agent's settings.
+1. Install [Ollama](https://ollama.com/download) and get a model. The starter agent uses `ollama pull qwen3.5:9b` (6.6 GB). On a smaller machine, pull a smaller model and select it in the agent's settings.
 2. Download MooHa and start it. You need nothing else.
    - **Windows:** [the installer](https://github.com/PowerNible/MooHa/releases/latest/download/MooHa-windows-amd64-setup.exe), or [a zip file](https://github.com/PowerNible/MooHa/releases/latest/download/MooHa-windows-amd64.zip) that runs without being installed.
    - **macOS** with Apple silicon: [the app](https://github.com/PowerNible/MooHa/releases/latest/download/MooHa-macos-arm64.zip).
@@ -56,7 +56,7 @@ Turn on **Main agent leads** above the list of agents. The first agent you pick 
 - **Tasks:** the main agent can do things itself, or give tasks to its subagents, one at a time. Each task is a card in its reply. Click a card to see what the subagent did and answered.
 - **What subagents know:** only their task, not the chat. That leaves more room in the memory of a small model. A subagent cannot give tasks to others.
 - **What subagents may do:** what their own settings say. If only one of them can change files, only that one does. You see who is asking, and **Always allow** only counts for that agent.
-- **Suggestions:** if someone is missing, the main agent can suggest one of your other agents, or a new one that it writes a role for. Nothing is added unless you say yes. A new agent gets the same model and folder as the main agent, but can only read until you change its settings.
+- **Suggestions:** if someone is missing, the main agent can suggest one of your other agents, or a new one that it writes a role for. You see the task, and nobody is added unless you say yes. A new agent gets the same model and folder as the main agent, but can only read until you change its settings.
 - **When to use it:** for larger jobs with different parts. It takes longer than asking one agent, because every task takes several calls to the model. It is fastest when all of them use the same model, because then Ollama does not have to switch. The switch is only in the window, not in the terminal or your code editor.
 
 ### Advanced settings

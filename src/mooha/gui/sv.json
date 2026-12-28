@@ -178,9 +178,11 @@
 "{} cannot use tools. Choose another model, or let the agent work without a folder, the web and subagents.": "{} kan inte använda verktyg. Välj en annan modell, eller låt agenten arbeta utan mapp, webb och subagenter.",
 "Added {} as a subagent": "La till {} som subagent",
 "You said no to {}": "Du sa nej till {}",
-"{} is already in the team.": "{} är redan med.",
-"There is no subagent {}. You have: {}.": "Det finns ingen subagent {}. Du har: {}.",
-"Write a role for the new subagent.": "Skriv en roll för den nya subagenten.",
 "It gets the same model as {}, but no folder until you choose one in its settings.": "Den får samma modell som {}, men ingen mapp förrän du väljer en i dess inställningar.",
-"Went around in circles and had to answer": "Gick i cirklar och fick svara"
+"Went around in circles and had to answer": "Gick i cirklar och fick svara",
+"There is no agent {}. You can choose {}.": "Det finns ingen agent {}. Du kan välja {}.",
+"No files have been changed, because you can only read them.": "Inga filer har ändrats, för du kan bara läsa dem.",
+"Task": "Uppgift",
+"A new agent needs a role, and a name that is not taken.": "En ny agent behöver en roll och ett namn som inte är upptaget.",
+"No files have been changed, because you can only read them. If they have to be changed, use delegate to give that to an agent that can.": "Inga filer har ändrats, för du kan bara läsa dem. Om de måste ändras, använd delegate för att ge det till en agent som kan."
 }
