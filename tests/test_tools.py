@@ -222,6 +222,15 @@ def test_images_are_fetched_after_a_question(run, bench, tmp_path, monkeypatch):
     (tmp_path / "image").unlink()
     (tmp_path / "reason").write_text("Cannot connect")
     assert "Cannot connect" in run("run_command", command="ls")[0] and len(bench.asked) == 3
+    for reason in ("Cannot connect to the Docker daemon at unix:///x. Is the docker daemon running?", "failed to connect to the docker API at unix:///x"):
+        (tmp_path / "reason").write_text(reason)
+        assert all("Docker is installed but not running" in shown for shown in run("run_command", command="ls"))  # the user has to see it too
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="only programs on macOS start without the usual PATH")
+def test_docker_is_found_from_finder():
+    code = "import os, mooha.sandbox; print(os.environ['PATH'])"
+    paths = subprocess.run([sys.executable, "-c", code], env=os.environ | {"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, check=True).stdout.strip().split(":")
+    assert paths[:3] == ["/usr/bin", "/bin", "/usr/local/bin"] and any(path.endswith(".docker/bin") for path in paths)
 
 SERVER = """
 import json, sys

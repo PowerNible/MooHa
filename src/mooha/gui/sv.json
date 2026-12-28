@@ -1,4 +1,5 @@
 {
+"Docker is installed but not running. Start Docker, wait until it is ready and try again.": "Docker är installerat men inte igång. Starta Docker, vänta tills det är klart och försök igen.",
 "Undid the changes to {}": "Ångrade ändringarna i {}",
 "Undo": "Ångra",
 "Redo": "Gör om",
@@ -112,7 +113,7 @@
 "The agent asks you before it visits a site, until you choose to always allow it. What it searches for goes to the search engine under Advanced, which may keep it.": "Agenten frågar dig innan den besöker en webbplats, tills du väljer att alltid tillåta den. Det den söker efter skickas till sökmotorn under Avancerat, som kan spara det.",
 "The agent file {} cannot be read: {}": "Agentfilen {} går inte att läsa: {}",
 "The agent needs 1 to 1000 steps and at least 2048 tokens.": "Agenten behöver 1 till 1000 steg och minst 2048 tokens.",
-"The agent only reaches the folder and its subfolders, and commands run in a sandbox without network unless you turn it on under Advanced. It asks you before it changes a file or runs a command.": "Agenten når bara mappen och dess undermappar, och kommandon körs i en sandlåda utan nätverk om du inte slår på det under Avancerat. Den frågar dig innan den ändrar en fil eller kör ett kommando.",
+"The agent only reaches the folder and its subfolders, and commands run in a sandbox without network unless you turn it on under Advanced. It asks you before it changes a file or runs a command. Commands need Docker.": "Agenten når bara mappen och dess undermappar, och kommandon körs i en sandlåda utan nätverk om du inte slår på det under Avancerat. Den frågar dig innan den ändrar en fil eller kör ett kommando. Kommandon behöver Docker.",
 "The arguments must be a JSON object.": "Argumenten måste vara ett JSON-objekt.",
 "The chat cannot be read.": "Samtalet går inte att läsa.",
 "The check could not run: {}": "Kontrollen kunde inte köras: {t}",
