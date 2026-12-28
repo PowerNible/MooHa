@@ -170,7 +170,10 @@ def test_sandbox(run, bench, folder, monkeypatch):
     assert run("run_command", command="cat /tmp/x")[0] == "kept\n[Exit code 0]"  # the same container
     monkeypatch.setattr(sandbox, "SECONDS", 2)
     assert "[Stopped" in run("run_command", command="sleep 60")[0]
-    assert not subprocess.run(["docker", "ps", "-q", "--filter", f"volume={folder}"], capture_output=True).stdout
+    until = time.monotonic() + 10  # Docker may list a container for a moment after it has been stopped
+    while (left := subprocess.run(["docker", "ps", "-q", "--filter", f"volume={folder}"], capture_output=True).stdout) and time.monotonic() < until:
+        time.sleep(0.1)
+    assert not left
     monkeypatch.setattr(sandbox, "SECONDS", 99)
     bench.agent.network = True
     assert "eth0" in run("run_command", command="ls /sys/class/net")[0]
