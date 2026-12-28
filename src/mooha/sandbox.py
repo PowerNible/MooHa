@@ -1,93 +1,86 @@
-"""Runs commands. In a Docker image they only reach the agent's folder, and only servers from the agent's settings reach the network."""
-import asyncio
-import os
-import shlex
-import signal
-import subprocess
+"""Runs programs. In a Docker image they only reach the agent's folder, and only MCP servers reach the network."""
+import os, re, shlex, signal
+from collections import defaultdict
 from contextlib import suppress
 from pathlib import Path
-from uuid import uuid4
+from subprocess import DEVNULL, PIPE, STDOUT, Popen
+from threading import Thread
 
 from mooha import Problem, require
 
-SECONDS = 300
-FETCH_SECONDS = 1800
-MAX_BYTES = 5_000_000
+SECONDS, FETCH_SECONDS, MAX_BYTES = 300, 1800, 5_000_000
+OUTSIDE = "unsandboxed "  # starts everything that runs directly on the computer although it comes from an agent or an MCP server
 OWN_IMAGE, RECIPE = "mooha-sandbox", Path(__file__).with_name("Dockerfile")  # built here, all others are downloaded
 # The programs get their own group, so that everything they start can be stopped. On Windows, no extra window opens.
-APART = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
-NO_DOCKER = "The sandbox needs Docker, which is not installed. Get it at https://docs.docker.com/get-started/get-docker/"
-ready: set[str] = set()  # the images that are known to exist
+APART = {"creationflags": 0x08000000} if os.name == "nt" else {"start_new_session": True}
+LIMITS = "docker run --rm --init --interactive --pull never --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 4g -e HOME=/tmp -w /work"
+idle: dict[tuple, list] = defaultdict(list)  # shells in the sandbox that wait for the next command, because a container takes time to start
 
-def in_docker(command: str, folder: Path, image: str, name: str, network: bool, read_only: bool) -> list[str]:
-    args = ["docker", "run", "--rm", "--init", "--interactive", "--name", name, "--pull", "never", "--cap-drop", "ALL"]
-    args += ["--security-opt", "no-new-privileges", "--pids-limit", "512", "--memory", "4g", "-e", "HOME=/tmp", "-w", "/work"]
-    args += ["-v", f"{folder}:/work" + ":ro" * read_only, "--network", "bridge" if network else "none"]
-    if (folder / ".git").exists():
-        args += ["-v", f"{folder / '.git'}:/work/.git:ro"]  # it must always be possible to recover the history
-    if hasattr(os, "getuid"):
-        args += ["--user", f"{os.getuid()}:{os.getgid()}"]  # otherwise new files are owned by root on Linux
-    return [*args, image, "sh", "-c", command]
+class Program:
+    """A program in an image, or directly on the computer if there is none."""
+    def __init__(self, command: str | list[str], folder: Path | None = None, image: str = "", network=False, read_only=False, **more):
+        self.container, self.stopped = image and f"mooha-{os.urandom(8).hex()}", False
+        if image:
+            # It must always be possible to recover the history. Without a user, root owns new files on Linux.
+            git = ["-v", f"{folder / '.git'}:/work/.git:ro"] if (folder / ".git").exists() else []
+            user = ["--user", f"{os.getuid()}:{os.getgid()}"] if hasattr(os, "getuid") else []
+            command = [*LIMITS.split(), "--name", self.container, "--network", "bridge" if network else "none",
+                       "-v", f"{folder}:/work" + ":ro" * read_only, *git, *user, image, "sh", "-c", command]
+        try:
+            self.process = Popen(command, shell=isinstance(command, str), cwd=folder, **{"stdin": PIPE, "stdout": PIPE, "stderr": STDOUT} | APART | more)
+        except FileNotFoundError:
+            raise Problem("The sandbox needs Docker, which is not installed. Get it at https://docs.docker.com/get-started/get-docker/")
 
-async def start(command: str, folder: Path, image: str, network=False, read_only=False, stderr=subprocess.DEVNULL, **more):
-    """Start a program. Returns it and the name of its container. Without an image it runs directly on the computer."""
-    container, more = f"mooha-{uuid4().hex}" if image else "", {"stdout": subprocess.PIPE, "stderr": stderr, **APART, **more}
+    def stop(self) -> None:
+        """Stop the program and everything it has started."""
+        self.stopped = True
+        if self.container or os.name == "nt":
+            Popen(f"docker kill {self.container}" if self.container else f"taskkill /F /T /PID {self.process.pid}", shell=True, stdout=DEVNULL, stderr=DEVNULL, **APART).wait()
+        with suppress(OSError):
+            self.process.kill() if os.name == "nt" else os.killpg(self.process.pid, signal.SIGKILL)
+
+    def output(self, bench, seconds: int, mark: bytes = b"") -> tuple[str, int | None]:
+        """What the program writes until it ends, or until the mark, and the exit code. The code is None if the program had to be stopped."""
+        text, codes = bytearray(), []
+        def read():
+            while len(text) < MAX_BYTES and (data := self.process.stdout.read1(65536)):
+                text.extend(data)
+                if mark and (end := re.search(mark + rb" (\d+)\n", text[-len(data) - 99 :])):
+                    del text[text.rfind(mark) :]
+                    return codes.append(int(end[1]))
+            if len(text) < MAX_BYTES:
+                codes.append(self.process.wait())
+        reader = Thread(target=read, daemon=True)
+        reader.start()
+        with bench.stoppable(self.stop):
+            reader.join(seconds)
+        code = codes[0] if codes and not self.stopped else self.stop()
+        return text.decode(errors="replace").replace("\r\n", "\n").strip(), code
+
+def run(command: str, folder: Path, image: str, bench) -> tuple[str, int | None]:
+    """Run a command to its end. Returns what it wrote and the exit code."""
     if not image:
-        return await asyncio.create_subprocess_shell(command, cwd=folder, **more), ""
-    try:
-        return await asyncio.create_subprocess_exec(*in_docker(command, folder, image, container, network, read_only), **more), container
-    except FileNotFoundError:
-        raise Problem(NO_DOCKER)
-
-async def stop(process, container: str) -> None:
-    """Stop a program and everything it has started."""
-    if os.name == "nt" or container:
-        args = ["docker", "kill", container] if container else ["taskkill", "/F", "/T", "/PID", str(process.pid)]
-        await (await asyncio.create_subprocess_exec(*args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **APART)).wait()
-    with suppress(ProcessLookupError):
-        process.kill() if os.name == "nt" else os.killpg(process.pid, signal.SIGKILL)
-    with suppress(TimeoutError):
-        async with asyncio.timeout(5):
-            await process.wait()
-
-async def finish(process, container: str, seconds: int) -> tuple[str, int | None]:
-    """Wait for a program. Returns the output and the exit code, which is None if it had to be stopped."""
-    output, code = bytearray(), None
-    try:
-        with suppress(TimeoutError):
-            async with asyncio.timeout(seconds):
-                while len(output) < MAX_BYTES and (data := await process.stdout.read(65536)):
-                    output += data
-                code = await process.wait() if len(output) < MAX_BYTES else None
-    finally:
-        if code is None:
-            await stop(process, container)
-    return output.decode(errors="replace").replace("\r\n", "\n").strip(), code
-
-async def run(command: str, folder: Path, image: str) -> tuple[str, int | None]:
-    limited = f"timeout {SECONDS + 9} sh -c {shlex.quote(command)}" if image else command  # stops even if MooHa is closed before it is done
-    text, code = await finish(*await start(limited, folder, image, stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT), SECONDS)
-    if image and code == 125:  # the error comes from Docker, not from the command
-        ready.discard(image)
-        raise Problem(f"Docker answered: {text[:300]}")
+        return Program(command, folder, stdin=DEVNULL).output(bench, SECONDS)
+    shells, mark = idle[folder, image, (folder / ".git").exists()], os.urandom(16).hex()
+    shell = shells.pop() if shells else Program("sh", folder, image)
+    if shell.process.poll() is not None:  # it has ended since the last command
+        return run(command, folder, image, bench)
+    # timeout ends the command even if MooHa is closed before it is done.
+    shell.process.stdin.write(f"timeout {SECONDS + 9} sh -c {shlex.quote(command)} </dev/null 2>&1; echo {mark} $?\n".encode())
+    shell.process.stdin.flush()
+    text, code = shell.output(bench, SECONDS, mark.encode())
+    if code is not None and shell.process.poll() is None:
+        shells.append(shell)
+    elif code == 125:  # the error comes from Docker, not from the command
+        require("No such image" in text, f"Docker answered: {text[:300]}")
+        fetch(image, bench)
+        return run(command, folder, image, bench)
     return text, code
 
-async def docker(*args: str, stdin=subprocess.DEVNULL) -> tuple[str, int | None]:
-    try:
-        process = await asyncio.create_subprocess_exec("docker", *args, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **APART)
-    except FileNotFoundError:
-        raise Problem(NO_DOCKER)
-    return await finish(process, "", FETCH_SECONDS)
-
-async def prepare(image: str, ask) -> None:
-    """Get the image the first time it is needed, if the user agrees."""
-    if image in ready:
-        return
-    text, code = await docker("image", "inspect", image)
-    if code:
-        require("No such image" in text, f"Docker answered: {text[-300:]}")
-        await ask(f"download {image}", RECIPE.read_text(encoding="utf-8") if image == OWN_IMAGE else f"docker pull {image}")
-        with RECIPE.open("rb") as recipe:
-            text, code = await (docker("build", "--tag", image, "-", stdin=recipe) if image == OWN_IMAGE else docker("pull", image))
-        require(code == 0, f"The sandbox could not be prepared: {text[-300:]}")
-    ready.add(image)
+def fetch(image: str, bench) -> None:
+    """Get an image the first time it is needed, if the user agrees."""
+    own = image == OWN_IMAGE
+    bench.ask(f"download {image}", RECIPE.read_text(encoding="utf-8") if own else f"docker pull {image}")
+    with RECIPE.open("rb") as recipe:
+        text, code = Program(["docker", *(["build", "--tag", image, "-"] if own else ["pull", image])], stdin=recipe).output(bench, FETCH_SECONDS)
+    require(code == 0, f"The sandbox could not be prepared: {text[-300:]}")

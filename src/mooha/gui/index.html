@@ -1,50 +1,47 @@
 <!DOCTYPE html>
 <html lang="en">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MooHa</title><link rel="icon" href="/icon.svg">
-<link rel="stylesheet" href="/style.css">
-<script src="/app.js" defer></script>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MooHa</title><link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script>
 <aside>
   <h1><img src="/icon.svg" alt="" width="30" height="30">MooHa</h1>
-  <h2 class="label">Agents</h2><ul id="agents"></ul>
-  <button id="new" type="button">+ New agent</button>
-  <h2 id="chats-label" class="label" hidden>Chats</h2><ul id="chats" aria-labelledby="chats-label"></ul>
+  <h2>Agents</h2><ul id="agents"></ul>
+  <button id="new" data-do="settings">+ New agent</button>
+  <h2>Chats</h2><ul id="chats" aria-label="Chats"></ul>
 </aside>
-<section id="chat" class="fresh">
-  <header><button id="show-trace" class="plain" type="button">Log</button><button id="reset" class="plain" type="button">New chat</button></header>
+<section>
+  <header><button id="show-log" class="plain" data-do="log">Log</button><button id="reset" class="plain" data-do="reset">New chat</button></header>
   <main id="log" aria-live="polite"></main>
-  <h2 id="greeting">What shall we do?</h2>
+  <h2 class="start">What shall we do?</h2>
   <form id="form">
     <textarea id="text" rows="1" aria-label="Message" placeholder="Write a message"></textarea>
     <p id="order"></p>
-    <button id="send" class="round" aria-label="Send"><svg viewBox="0 0 20 20"><path d="M10 16V4.5M5 9.5l5-5 5 5"/></svg></button>
-    <button id="stop" class="round" type="button" title="Stop the reply" hidden><svg viewBox="0 0 20 20"><path d="M7 7h6v6H7z"/></svg></button>
+    <button id="send" aria-label="Send"><svg viewBox="0 0 20 20"><path d="M10 16V4.5M5 9.5l5-5 5 5"/></svg></button>
+    <button id="stop" type="button" data-do="stop" title="Stop the reply"><svg viewBox="0 0 20 20"><path d="M7 7h6v6H7z"/></svg></button>
   </form>
-  <p id="tip" class="caption">Choose several agents on the left if you want them to reply one after another.</p>
+  <p class="start caption">Choose several agents on the left if you want them to reply one after another.</p>
 </section>
-<dialog id="dialog" aria-labelledby="title"><form id="settings">
-    <button id="cancel" class="plain" type="button">Cancel</button> <h2 id="title"></h2> <button id="save" class="plain">Save</button>
-    <p id="problem" class="error" role="alert"></p>
-    <div class="group"><label>Name <input name="name" required maxlength="60" autocomplete="off" placeholder="For example Critic"></label>
-      <label>Model <select name="model" required></select></label></div>
-    <div class="group"><label>Template <select name="template"></select></label>
-      <label class="stack">Role <textarea name="system_prompt" rows="5" placeholder="Describe who the agent is and how it should reply"></textarea></label></div>
-    <div class="group"><label>Temperature <input name="temperature" type="range" min="0" max="2" step="0.1"><output id="shown"></output></label>
-      <label>Think before replying <input name="thinking" type="checkbox" role="switch"></label></div>
-    <p class="caption">A low temperature gives more even replies, a high one more varied. Thinking can give better replies to hard questions but takes much longer.</p>
-    <div class="group"><label>Folder <input name="folder" autocomplete="off" spellcheck="false" placeholder="None"><button id="pick-folder" class="plain" type="button">Choose</button></label>
-      <label>Can change files and run commands <input name="can_change" type="checkbox" role="switch"></label></div>
-    <p class="caption">The agent only reaches the folder and its subfolders, and commands run in a sandbox without network. It asks you before it changes a file, runs a command or fetches a web page.</p>
-    <p id="exposed" class="caption error">The sandbox is turned off under Advanced. Commands, language servers and MCP servers can then reach everything on this computer.</p>
-    <details class="group"><summary>Advanced</summary>
-      <label class="stack">Allow without asking <textarea name="allow" rows="3" spellcheck="false" placeholder="run python -m pytest*&#10;write src/*&#10;fetch docs.python.org"></textarea></label>
-      <label>Check after changes <input name="check" autocomplete="off" spellcheck="false" placeholder="For example python -m pytest"></label>
-      <label>Sandbox <input name="sandbox" autocomplete="off" spellcheck="false" placeholder="Off, everything runs directly on the computer"></label>
-      <label class="stack">MCP servers <textarea name="mcp" rows="2" spellcheck="false" placeholder="uvx mcp-server-time"></textarea></label>
-      <label>Model server <input name="server" autocomplete="off" spellcheck="false"></label>
-      <label>Context in tokens <input name="context" type="number" min="2048"></label>
-      <label>Maximum steps <input name="max_steps" type="number" min="1" max="1000"></label></details>
-    <button id="remove" class="group error" type="button">Delete agent</button>
+<dialog id="dialog" aria-labelledby="title"><form id="settings" autocomplete="off" spellcheck="false">
+  <header><button class="plain" type="button" data-do="cancel">Cancel</button><h2 id="title"></h2><button id="save" class="plain">Save</button></header>
+  <p id="problem" class="error" role="alert"></p>
+  <fieldset><label>Name <input name="name" required maxlength="60" placeholder="For example Critic"></label>
+    <label>Model <select name="model" required></select></label></fieldset>
+  <fieldset><label>Template <select name="template"></select></label>
+    <label class="stack">Role <textarea name="system_prompt" rows="5" spellcheck="true" placeholder="Describe who the agent is and how it should reply"></textarea></label></fieldset>
+  <fieldset><label>Temperature <input name="temperature" type="range" min="0" max="2" step="0.1"><output id="shown"></output></label>
+    <label>Think before replying <input name="thinking" type="checkbox" role="switch"></label></fieldset>
+  <p class="caption">A low temperature gives more even replies, a high one more varied. Thinking can give better replies to hard questions but takes much longer.</p>
+  <fieldset><label>Folder <input name="folder" placeholder="None"><button id="folder" class="plain" type="button" data-do="folder">Choose</button></label>
+    <label>Can change files and run commands <input name="can_change" type="checkbox" role="switch"></label></fieldset>
+  <p class="caption">The agent only reaches the folder and its subfolders, and commands run in a sandbox without network. It asks you before it changes a file, runs a command or fetches a web page.</p>
+  <p id="exposed" class="caption error">The sandbox is turned off under Advanced. Commands, language servers and MCP servers can then reach everything on this computer.</p>
+  <details><summary>Advanced</summary>
+    <label class="stack">Allow without asking <textarea name="allow" rows="3" placeholder="run python -m pytest*&#10;write src/*&#10;fetch docs.python.org"></textarea></label>
+    <label>Check after changes <input name="check" placeholder="For example python -m pytest"></label>
+    <label>Sandbox <input name="sandbox" placeholder="Off, everything runs directly on the computer"></label>
+    <label class="stack">MCP servers <textarea name="mcp" rows="2" placeholder="uvx mcp-server-time"></textarea></label>
+    <label>Model server <input name="server"></label>
+    <label>Context in tokens <input name="context" type="number" min="2048"></label>
+    <label>Maximum steps <input name="max_steps" type="number" min="1" max="1000"></label></details>
+  <button id="delete" class="error" type="button" data-do="delete">Delete agent</button>
 </form></dialog>
 <dialog id="trace" aria-label="Log"><form method="dialog"><button class="plain">Close</button></form><div id="rows"></div></dialog>

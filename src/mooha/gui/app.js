@@ -5,284 +5,246 @@ const TEMPLATES = {
   "Idea generator": ["You come up with many different ideas, including unusual ones. Keep each idea to one or two sentences.", 1],
   "Summarizer": ["You weigh what has been said in the chat into a short final answer. Point out what the participants disagree on.", 0.3],
 };
-
 const $ = id => document.getElementById(id);
-const log = $("log"), text = $("text"), dialog = $("dialog"), fields = $("settings").elements;
-// Storage may be turned off in the browser. Then the choices last until the page is closed.
-const recall = (place, key) => { try { return JSON.parse(window[place].getItem(key)); } catch { return null; } };
-const remember = (place, key, value) => { try { window[place].setItem(key, JSON.stringify(value)); } catch { /* works anyway */ } };
-let agents = [], blank = {}, chats = [], running = false, stopping = false;
-let order = recall("localStorage", "mooha-order") ?? [];  // ids of the agents that reply, in order
-let current = null, editing = null;  // the id of the open chat and the agent being changed, or null for new ones
+const log = $("log"), text = $("text"), form = $("settings"), fields = form.elements;
+const memory = (() => { try { return localStorage; } catch { return {}; } })();  // it may be turned off in the browser
+let agents = [], blank = {}, chats = [], order = JSON.parse(memory["mooha-order"] ?? "[]");  // order has the ids of the agents that reply
+let current = null, editing = null, queue = [], running = false, stopping = false;  // the open chat, the agent being changed and who is yet to reply
 const byId = id => agents.find(agent => agent.id === id);
-const put = (home, ...nodes) => { home.append(...nodes); return home; };
-const make = (tag, props, ...children) => put(Object.assign(document.createElement(tag), props), ...children);
-const button = (label, onclick, props) => make("button", { type: "button", className: "plain", onclick, ...props }, label);
+
+// Fills in a piece of HTML. The values become text, never HTML, unless they were made by this function too.
+function html(parts, ...values) {
+  const fill = value => Array.isArray(value) ? value.map(fill).join("") : value instanceof String ? value
+    : String(value ?? "").replace(/[&<>"]/g, letter => `&#${letter.charCodeAt()};`);
+  return new String(parts.reduce((done, part, n) => done + fill(values[n - 1]) + part));
+}
 async function request(action, given = {}) {  // calls a function in server.py
   const options = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(given) };
-  const response = await fetch(`/api/${action}`, options).catch(() => ({ json: () => "Cannot reach MooHa. Is the server running?" }));
+  const response = await fetch(`/api/${action}`, options).catch(() => { throw Error("Cannot reach MooHa. Is it running?"); });
   if (response.ok) return response;
-  throw new Error(await response.json());
+  throw Error(await response.json());
 }
 const api = async (action, given) => (await request(action, given)).json();
-const showProblem = message => { $("problem").textContent = message; };
-const attempt = (action, report = showError) => action().catch(error => report(error.message));
 
-// Shows the simplest markdown. Everything is added as text, never as HTML.
-const inline = (tag, content) => make(tag, {}, ...content.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*)/).map(piece =>
-  /^`.+`$/.test(piece) ? make("code", {}, piece.slice(1, -1))
-    : /^\*\*.+\*\*$/.test(piece) ? make("strong", {}, piece.slice(2, -2)) : piece));
-function codeBlock(language, code) {
-  const say = label => { copy.textContent = label; setTimeout(() => { copy.textContent = "Copy"; }, 1500); };
-  const copy = button("Copy", () => navigator.clipboard.writeText(code.textContent).then(() => say("Copied"), () => say("Could not copy")));
-  return make("div", { className: "code" }, make("div", {}, language || "code", copy), make("pre", {}, code));
-}
-// Returns a function that writes more text in body. Only new lines are parsed, so long replies are as fast as short ones.
-function writer(body) {
-  let open = null;  // the paragraph, list or code that the next line may belong to
-  let rest = "", undo = () => {};  // the last line may grow, so it is redone every time
-  const add = (node, home = body) => { home.append(node); return node; };
-  const start = (node, inner = node) => { open = inner; return add(node); };
-  function addLine(line) {
-    const kind = open?.localName, fence = line.match(/^\s*```([^`]*)$/), heading = line.match(/^#{1,6}\s+(.+)/);
-    const item = line.match(/^\s*(?:[-*+]|(\d+)[.)])\s+(.+)/), list = item?.[1] ? "ol" : "ul";
-    if (kind === "code" && !(fence && !fence[1].trim())) return add(new Text((open.firstChild ? "\n" : "") + line), open);
-    const code = make("code");
-    if (kind === "code" || (kind === "p" && !line.trim())) open = null;
-    else if (fence) return start(codeBlock(fence[1].trim(), code), code);
-    else if (heading) return start(inline("h3", heading[1]));
-    else if (item && kind === list) return add(inline("li", item[2]), open);
-    else if (item) return start(make(list, item[1] && { start: item[1] }, inline("li", item[2])));
-    else if (kind === "p") return add(inline("span", "\n" + line), open);
-    else if (line.trim()) return start(make("p", {}, inline("span", line)));
-  }
+// The simplest markdown: code, headings, numbered lists, other lists and paragraphs.
+const BLOCKS = /^[ \t]*```(.*)\n?([^]*?)(?:^[ \t]*```[ \t]*$|$(?![^]))|^#{1,6}[ \t]+(.+)|((?:^[ \t]*\d+[.)][ \t]+.+\n*)+)|((?:^[ \t]*[-*+][ \t]+.+\n*)+)|((?:^(?![ \t]*(?:```|#{1,6}[ \t]|(?:\d+[.)]|[-*+])[ \t]+\S)).*\S.*\n?)+)/gm;
+const inline = content => new String(html`${content}`.replace(/`([^`\n]+)`|\*\*([^*\n]+)\*\*/g, (_, code, bold) => code ? `<code>${code}</code>` : `<strong>${bold}</strong>`));
+const items = list => list.trim().split(/\n+/).map(item => html`<li>${inline(item.replace(/^\s*\S+\s+/, ""))}</li>`);
+const block = ([, language, code, heading, numbered, list, paragraph]) => paragraph ? html`<p>${inline(paragraph.trimEnd())}</p>`
+  : heading ? html`<h3>${inline(heading)}</h3>` : numbered ? html`<ol start="${parseInt(numbered)}">${items(numbered)}</ol>` : list ? html`<ul>${items(list)}</ul>`
+  : html`<div class="code"><div>${language.trim() || "code"}<button class="plain" data-do="copy">Copy</button></div><pre><code>${code.trimEnd()}</code></pre></div>`;
+// Returns a function that writes more text in a node. Only the last block can still change, so long replies are as fast as short ones.
+function writer(node) {
+  let rest = "";
   return more => {
-    undo();
-    const lines = (rest + more).split("\n"), next = lines.pop();
-    lines.forEach(addLine);
-    const before = open, last = next && addLine(next);
-    [rest, undo] = [next, () => { if (last) last.remove(); open = before; }];
+    const blocks = [...(rest += more).matchAll(BLOCKS)];
+    if (blocks.length) node.lastElementChild?.remove();
+    node.insertAdjacentHTML("beforeend", blocks.map(block).join(""));
+    rest = rest.slice(blocks.at(-1)?.index);
   };
 }
-function addReply(name, steps = [], content = "") {
-  const list = make("ul", { className: "steps" }, ...steps.map(step => make("li", {}, step)));
-  const body = make("div", { className: "body" }), write = writer(body);
-  write(content);
-  return { node: make("article", {}, make("div", { className: "name" }, name), list, body), list, write };
+const article = (name, steps, body) => html`<article><div class="name">${name}</div><ul class="steps">${steps.map(step => html`<li>${step}</li>`)}</ul>
+  <div class="body">${[...body.matchAll(BLOCKS)].map(block)}</div></article>`;
+const entry = ({ author, name, steps, text }) => author === "user" ? html`<div class="user"><div>${text}</div></div>` : article(name, steps, text.trim() || "(empty reply)");
+function scrollTo(node) {  // as far down as possible, but with the top visible
+  log.scrollTop = node.offsetTop;
+  return log.scrollTop;
 }
-const showEntry = ({ author, name, text, steps }) => author === "user"
-  ? make("div", { className: "user" }, make("div", {}, text)) : addReply(name, steps, text.trim() || "(empty reply)").node;
-const scrollTo = node => { log.scrollTop = node.offsetTop; return log.scrollTop; };  // as far down as possible, but with the top visible
-function show(...nodes) {
-  $("chat").classList.remove("fresh");
-  log.append(...nodes);
-  return scrollTo(nodes.at(-1));
+function show(content) {
+  log.insertAdjacentHTML("beforeend", content);
+  scrollTo(log.lastElementChild);
+  return log.lastElementChild;
 }
-function showError(message, retry) {
-  const node = make("p", { className: "error" }, message + " ");
-  show(retry ? put(node, button("Try again", () => { node.remove(); retry(); })) : node);
+const showError = (error, again) => show(html`<p class="error">${error.message} ${again ? html`<button class="plain" data-do="again">Try again</button>` : ""}</p>`);
+
+function update() {
+  const focused = document.activeElement?.id;
+  document.body.classList.toggle("running", document.querySelector("aside").inert = $("reset").disabled = running);
+  $("order").textContent = order.map(id => byId(id)?.name).join(" → ") || "Choose an agent on the left";
+  $("send").disabled = !order.length;
+  $("show-log").hidden = !current;
+  $("agents").innerHTML = html`${agents.map(({ id, name, model }) => html`<li><button id="pick-${id}" class="pick" role="checkbox" data-do="pick" data-id="${id}"
+    aria-checked="${order.includes(id)}"><span class="mark">${order.indexOf(id) + 1 || ""}</span><span class="who">${name}<br><small>${model}</small></span></button>
+    <button class="edit" data-do="settings" data-id="${id}" aria-label="Settings for ${name}">⋯</button></li>`)}`;
+  document.querySelector("[aria-current]")?.removeAttribute("aria-current");
+  $(`open-${current}`)?.setAttribute("aria-current", true);
+  $(focused)?.focus();  // the buttons are new, so focus has to move to the one that replaced the old one
+}
+function setOrder(ids) {
+  memory["mooha-order"] = JSON.stringify(order = ids);
+  update();
+}
+async function load() {
+  ({ agents, blank, chats } = await api("get_all"));
+  $("chats").innerHTML = html`${chats.map(({ id, title }) => html`<li><button id="open-${id}" class="open" data-do="open" data-id="${id}" title="${title}">${title}</button>
+    <button class="edit" data-do="remove" data-id="${id}" aria-label="Delete the chat ${title}">×</button></li>`)}`;
+  const kept = order.filter(byId);
+  setOrder(kept.length || !agents.length ? kept : [(byId("assistant") ?? agents[0]).id]);
 }
 function setCurrent(id, entries) {
-  remember("sessionStorage", "mooha-chat", current = id);  // remembers the chat when the page is reloaded, but not after a restart
+  history.replaceState(null, "", id ? `#${id}` : "/");  // remembers the chat when the page is reloaded
+  current = id;
   update();
   if (!entries) return;
   log.replaceChildren();
-  $("chat").classList.add("fresh");
-  if (entries.length) show(...entries.map(showEntry));
-  text.focus();
-}
-// If a message is sent while the chat is loading, the chat is not switched.
-const openChat = id => attempt(() => api("get_chat", { id }).then(entries => running || setCurrent(id, entries)));
-const removeChat = (id, title) => confirm(`Delete the chat "${title}"?`) && attempt(async () => {
-  await api("delete", { kind: "chats", id });
-  if (current === id) setCurrent(null, []);
-  await load();
-});
-const stopReply = () => api("stop", { id: current }).catch(() => {});
-
-// A question from the agent about whether it may do something. Changes to files are shown line by line.
-function askBox(id, { ask, detail }) {
-  const choose = (label, choice) => button(label, () => { box.remove(); attempt(() => api("decide", { id, choice })); });
-  const lines = detail.split("\n").map(line => make("div", { className: ask.startsWith("write ") ? { "+": "added", "-": "removed" }[line[0]] ?? "" : "" }, line || " "));
-  const box = make("div", { className: "ask", role: "alert" }, make("p", {}, "May the agent do this? ", make("code", {}, ask)), make("pre", {}, ...lines),
-    choose("Allow", "yes"), choose("Always allow", "always"), choose("Deny", "no"));
-  return box;
-}
-// Fetches a reply and shows it as it is written. Each line from the server is an event.
-async function fetchReply(id) {
-  const reply = addReply(byId(id)?.name ?? "Agent"), waiting = make("p", { className: "waiting" }, "Writing"), began = Date.now();
-  const clock = setInterval(() => { waiting.textContent = `Writing, ${Math.round((Date.now() - began) / 1000)} s`; }, 1000);
-  let scrolled = show(Object.assign(put(reply.node, waiting), { ariaBusy: "true" }));  // screen readers wait until everything is done
-  let last = {}, rest = "", unwritten = "", timer = 0, box;
-  const draw = () => {
-    // Follow downwards until the reply fills the window, but never if the user has scrolled.
-    const follow = Math.abs(log.scrollTop - scrolled) < 3;
-    waiting.hidden = !last.step;  // after a step the model keeps thinking
-    reply.write(unwritten);
-    [timer, unwritten] = [0, ""];
-    if (follow) scrolled = scrollTo(reply.node);
-  };
-  try {
-    const response = await request("answer", { id: current, agent_id: id });
-    if (stopping) stopReply();  // the button may have been pressed before the server had started
-    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-    for (let part; !(part = await reader.read().catch(() => ({ done: true }))).done;) {
-      const lines = (rest + part.value).split("\n");
-      rest = lines.pop();
-      for (const line of lines) {
-        last = JSON.parse(line);
-        if (last.step) reply.list.append(make("li", {}, last.step));
-        unwritten += last.text ?? "";
-        timer ||= setTimeout(draw, 50);  // 20 times a second is enough for the eye
-        if (last.ask) {
-          waiting.before(box = askBox(current, last));
-          box.scrollIntoView({ block: "nearest" });
-        }
-      }
-    }
-    if (!last.entry && !stopping) throw new Error(last.error ?? "The reply was interrupted.");
-    if (last.entry && !last.entry.text.trim()) unwritten = "(empty reply)";
-    draw();
-  } finally {
-    [timer, clock].forEach(clearTimeout);
-    waiting.remove();
-    box?.remove();
-    reply.node.ariaBusy = null;
-    if (!last.entry) reply.node.remove();
-  }
-}
-// The agents reply one at a time, so that the next one sees the reply before it.
-async function runAgents(queue) {
-  setRunning(true);
-  try {
-    for (; queue.length && !stopping; queue = queue.slice(1)) await fetchReply(queue[0]);
-  } catch (error) { showError(error.message, () => runAgents(queue)); }
-  setRunning(false);
+  if (entries.length) show(entries.map(entry).join(""));
   text.focus();
 }
 function setRunning(on) {
-  running = $("send").hidden = on;
-  stopping = $("stop").disabled = false;
-  $("stop").hidden = !on;
+  running = on;
+  $("stop").disabled = stopping = false;
   update();
 }
-$("form").onsubmit = event => {
+// Fetches a reply and shows it as it is written. Each line from the server is an event.
+async function reply(id) {
+  const node = show(article(byId(id)?.name ?? "Agent", [], "")), write = writer(node.querySelector(".body")), began = Date.now();
+  node.ariaBusy = true;  // screen readers wait until everything is done
+  node.insertAdjacentHTML("beforeend", `<p class="waiting">Writing</p>`);
+  const waiting = node.lastElementChild, clock = setInterval(() => { waiting.textContent = `Writing, ${Math.round((Date.now() - began) / 1000)} s`; }, 1000);
+  let scrolled = scrollTo(node), last = {}, rest = "";
+  try {
+    const response = await request("answer", { id: current, agent_id: id }), reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    if (stopping) api("stop", { id: current });  // the button may have been pressed before the server had started
+    for (let part; !(part = await reader.read().catch(() => ({ done: true }))).done;) {
+      const lines = (rest + part.value).split("\n"), follow = Math.abs(log.scrollTop - scrolled) < 3;  // never if the user has scrolled
+      rest = lines.pop();
+      const events = lines.map(JSON.parse);
+      for (last of events) {
+        if (last.step) node.querySelector(".steps").insertAdjacentHTML("beforeend", html`<li>${last.step}</li>`);
+        if (last.ask) waiting.insertAdjacentHTML("beforebegin", question(last));
+        node.querySelector(".ask")?.scrollIntoView({ block: "nearest" });
+        waiting.hidden = Boolean(last.text);  // after a step the model keeps thinking
+      }
+      write(events.map(event => event.text ?? "").join(""));
+      if (follow) scrolled = scrollTo(node);  // until the reply fills the window
+    }
+    if (!last.entry && !stopping) throw Error(last.error ?? "The reply was interrupted.");
+    if (last.entry && !last.entry.text.trim()) write("(empty reply)");
+  } finally {
+    clearInterval(clock);
+    node.querySelectorAll(".waiting, .ask").forEach(extra => extra.remove());
+    node.ariaBusy = null;
+    if (!last.entry) node.remove();
+  }
+}
+// A question from the agent about whether it may do something. Changes to files are shown line by line.
+const question = ({ ask, detail }) => html`<div class="ask" role="alert"><p>May the agent do this? <code>${ask}</code></p>
+  <pre>${detail.split("\n").map(line => html`<div class="${ask.startsWith("write ") ? { "+": "added", "-": "removed" }[line[0]] : ""}">${line || " "}</div>`)}</pre>
+  ${Object.entries({ yes: "Allow", always: "Always allow", no: "Deny" }).map(([choice, label]) => html`<button class="plain" data-do="decide" data-id="${choice}">${label}</button>`)}</div>`;
+async function run() {  // the agents reply one at a time, so that the next one sees the reply before it
+  setRunning(true);
+  try {
+    for (; queue.length && !stopping; queue.shift()) await reply(queue[0]);
+  } catch (error) { showError(error, true); }
+  setRunning(false);
+  text.focus();
+}
+
+function fill(values) {
+  for (const [name, value] of Object.entries(values)) {
+    if (fields[name]?.type === "checkbox") fields[name].checked = value;
+    else if (fields[name]) fields[name].value = [value].flat().join("\n");  // a list is shown with one value per line
+  }
+  $("shown").value = Number(fields.temperature.value).toFixed(1);
+}
+const problem = message => $("problem").textContent = message;
+// Saves or deletes, and closes the dialog if it went well. The button is disabled so that nothing is saved twice.
+async function finish(action, given) {
+  $("save").disabled = true;
+  try {
+    const id = await api(action, given);
+    if (!editing) order.push(id);
+    await load();
+    $("dialog").close();
+  } catch (error) { problem(error.message); }
+  $("save").disabled = false;
+}
+async function listModels() {
+  const show = (names, note) => { fields.model.innerHTML = html`${[...new Set([fields.model.value || editing?.model || byId(order[0])?.model, ...names])].filter(Boolean)
+    .map(name => html`<option value="${name}">${name}${names.includes(name) ? "" : note}</option>`)}`; };
+  show([], "");
+  try {
+    const names = await api("list_models", { server: fields.server.value });
+    show(names, " (not installed)");
+    problem(names.length ? "" : "No models are installed on the model server.");
+  } catch (error) { problem(error.message); }
+}
+const KINDS = { model: "Model", tool: "Tool", check: "Check", summary: "Summary", approval: "Approval" };
+const ACTIONS = {  // what the buttons with data-do do. They get the button and its data-id.
+  pick: (_, id) => setOrder(order.includes(id) ? order.filter(other => other !== id) : [...order, id]),
+  open: async (_, id) => { const entries = await api("get_chat", { id }); if (!running) setCurrent(id, entries); },  // a message may have been sent meanwhile
+  reset: () => setCurrent(null, []),
+  async remove(_, id) {
+    if (!confirm(`Delete the chat "${chats.find(chat => chat.id === id).title}"?`)) return;
+    await api("delete", { kind: "chats", id });
+    if (current === id) setCurrent(null, []);
+    await load();
+  },
+  stop: button => { stopping = button.disabled = true; return api("stop", { id: current }); },
+  again: button => { button.parentElement.remove(); run(); },
+  decide: (button, choice) => { button.parentElement.remove(); return api("decide", { id: current, choice }); },
+  async copy(button) {
+    button.textContent = await navigator.clipboard.writeText(button.parentElement.nextSibling.textContent).then(() => "Copied", () => "Could not copy");
+    setTimeout(() => { button.textContent = "Copy"; }, 1500);
+  },
+  async log() {  // what the model got and answered, what the tools did and how long everything took
+    const plain = value => typeof value === "string" ? value : JSON.stringify(value, null, 2).replaceAll("\\n", "\n");
+    $("rows").innerHTML = html`${(await api("get_log", { id: current })).map(({ time, kind, seconds, ...data }) => html`<details>
+      <summary>${KINDS[kind]} ${data.name ?? data.rule ?? data.command ?? data.model} <small>${data.usage ? `${data.usage.prompt_tokens} + ${data.usage.completion_tokens} tokens, ` : ""}
+        ${seconds} s, at ${time.slice(11)}</small></summary><pre>${Object.entries(data).map(([key, value]) => `${key}: ${plain(value)}`).join("\n\n")}</pre></details>`)}`;
+    $("trace").showModal();
+  },
+  settings(_, id) {
+    editing = byId(id);
+    fields.model.replaceChildren();
+    fill({ ...blank, server: byId(order[0])?.server ?? blank.server, ...editing, template: "" });
+    $("title").textContent = editing ? "Settings" : "New agent";
+    [$("delete").hidden, $("folder").hidden] = [!editing, !window.pywebview];  // pywebview only exists in the program's own window
+    $("dialog").showModal();
+    listModels();
+  },
+  folder: async () => fill({ folder: await window.pywebview.api.pick_folder() ?? fields.folder.value }),
+  delete: () => confirm(`Delete ${editing.name}? The file will be removed.`) && finish("delete", { kind: "agents", id: editing.id }),
+  cancel: () => $("dialog").close(),
+};
+document.onclick = event => {
+  const button = event.target.closest("[data-do]");
+  if (button) (async () => ACTIONS[button.dataset.do](button, button.dataset.id))().catch(showError);
+  else if (event.target.closest("#form")) text.focus();
+};
+$("form").onsubmit = async event => {
   event.preventDefault();
   const content = text.value.trim();
   if (!content || running || !order.length) return;
   log.querySelectorAll(".error").forEach(node => node.remove());
   setRunning(true);
-  attempt(async () => {
-    const { id, entry } = await api("send", { text: content, id: current });
-    setCurrent(id);
-    show(showEntry(entry));
+  try {
+    const sent = await api("send", { text: content, id: current });
+    setCurrent(sent.id);
+    show(entry(sent.entry));
     text.value = "";
-    load();
-    runAgents(order);
-  }, message => { setRunning(false); showError(message); });
+    queue = [...order];
+    load().catch(showError);
+    run();
+  } catch (error) {
+    setRunning(false);
+    showError(error);
+  }
 };
 text.onkeydown = event => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); $("form").requestSubmit(); }
 };
-$("form").onclick = event => { if (!event.target.closest("button")) text.focus(); };
-$("stop").onclick = () => { stopping = $("stop").disabled = true; stopReply(); };
-$("reset").onclick = () => setCurrent(null, []);
-// Shows the log of the chat: what the model got and answered, what the tools did and how long everything took.
-const KINDS = { model: "Model", tool: "Tool", check: "Check", summary: "Summary", approval: "Approval" };
-$("show-trace").onclick = () => attempt(async () => {
-  const plain = value => typeof value === "string" ? value : JSON.stringify(value, null, 2).replaceAll("\\n", "\n");
-  const rows = (await api("get_log", { id: current })).map(({ time, kind, seconds, ...data }) => {
-    const tokens = data.usage ? `${data.usage.prompt_tokens} + ${data.usage.completion_tokens} tokens, ` : "";
-    return make("details", {}, make("summary", {}, `${KINDS[kind]} ${data.name ?? data.rule ?? data.command ?? data.model ?? ""} `,
-      make("small", {}, `${tokens}${seconds.toLocaleString("en")} s, at ${time.slice(11)}`)),
-    make("pre", {}, Object.entries(data).map(([key, value]) => `${key}: ${plain(value)}`).join("\n\n")));
-  });
-  $("rows").replaceChildren(...rows.length ? rows : ["The log is empty."]);
-  $("trace").showModal();
-});
-
-function update() {
-  const focused = document.activeElement?.id;
-  $("order").textContent = order.map(id => byId(id)?.name).join(" → ") || "Choose an agent on the left";
-  $("send").disabled = !order.length;
-  $("reset").disabled = $("new").disabled = running;
-  $("show-trace").hidden = !current;
-  $("chats-label").hidden = !chats.length;
-  const row = (main, icon, ariaLabel, onclick) =>
-    make("li", {}, Object.assign(main, { disabled: running }), button(icon, onclick, { className: "edit", disabled: running, ariaLabel }));
-  $("agents").replaceChildren(...agents.map(agent => {
-    const { id, name, model } = agent, position = order.indexOf(id) + 1, who = make("span", { className: "who" }, name, make("br"), make("small", {}, model));
-    const pick = button(make("span", { className: "mark" }, position || ""),
-      () => setOrder(position ? order.filter(other => other !== id) : [...order, id]), { id: `pick-${id}`, className: "pick" });
-    Object.assign(pick, { role: "checkbox", ariaChecked: position > 0, title: position ? "Remove from the chat" : "Add to the chat" });
-    return row(put(pick, who), "⋯", `Settings for ${name}`, () => openSettings(agent));
-  }));
-  $("chats").replaceChildren(...chats.map(({ id, title }) => {
-    const open = button(title, () => openChat(id), { id: `open-${id}`, className: "open", title, ariaCurrent: id === current });
-    return row(open, "×", `Delete the chat ${title}`, () => removeChat(id, title));
-  }));
-  $(focused)?.focus();  // the buttons are new, so focus has to move to the one that replaced the old one
-}
-function setOrder(ids) {
-  remember("localStorage", "mooha-order", order = ids);
-  update();
-}
-const load = () => attempt(async () => {
-  ({ agents, blank, chats } = await api("get_all"));
-  const kept = order.filter(byId);
-  setOrder(kept.length || !agents.length ? kept : [(byId("assistant") ?? agents[0]).id]);
-});
-
-function fill(values) {
-  for (const key in values) {
-    if (fields[key]?.type === "checkbox") fields[key].checked = values[key];
-    else if (fields[key]) fields[key].value = [values[key]].flat().join("\n");  // a list is shown with one value per line
-  }
-  $("exposed").hidden = Boolean(fields.sandbox.value.trim());
-  $("shown").textContent = Number(fields.temperature.value).toLocaleString("en", { minimumFractionDigits: 1 });
-}
-function openSettings(agent) {
-  editing = agent;
-  const values = agent ?? { ...blank, model: byId(order[0])?.model, server: byId(order[0])?.server ?? blank.server };
-  const setModels = (names, note = "") => {
-    const wanted = fields.model.value || values.model, missing = wanted && !names.includes(wanted) ? [new Option(wanted + note, wanted)] : [];
-    fields.model.replaceChildren(...missing, ...names.map(name => new Option(name, name, false, name === wanted)));
-  };
-  fields.model.replaceChildren();
-  setModels([]);
-  fill({ ...values, template: "" });
-  $("title").textContent = agent ? "Settings" : "New agent";
-  [$("remove").hidden, $("pick-folder").hidden] = [!agent, !window.pywebview];  // pywebview only exists in the program's own window
-  showProblem("");
-  dialog.showModal();
-  fields.server.onchange = () => attempt(() => api("list_models", { server: fields.server.value }).then(installed => {
-    setModels(installed, " (not installed)");
-    showProblem(installed.length ? "" : "No models are installed on the model server.");
-  }), showProblem);
-  fields.server.onchange();
-}
-// Saves or deletes, and closes the dialog if it went well. The button is disabled so that nothing is saved twice.
-function finish(action) {
-  $("save").disabled = true;
-  attempt(async () => { await action(); await load(); dialog.close(); }, showProblem).then(() => { $("save").disabled = false; });
-}
-fields.template.append(new Option("Choose", ""), ...Object.keys(TEMPLATES).map(name => new Option(name)));
+form.onsubmit = event => {
+  event.preventDefault();
+  finish("save_agent", { id: editing?.id, ...Object.fromEntries(new FormData(form)), thinking: fields.thinking.checked, can_change: fields.can_change.checked });
+};
+fields.server.onchange = listModels;
+fields.temperature.oninput = () => fill({});
+fields.template.innerHTML = html`<option value="">Choose</option>${Object.keys(TEMPLATES).map(name => html`<option>${name}</option>`)}`;
 fields.template.onchange = () => {
   const [system_prompt, temperature] = TEMPLATES[fields.template.value] ?? [];
   if (system_prompt) fill({ system_prompt, temperature, name: fields.name.value || fields.template.value });
 };
-fields.temperature.oninput = fields.sandbox.oninput = () => fill({});
-$("pick-folder").onclick = () => attempt(async () => fill({ folder: await window.pywebview.api.pick_folder() ?? fields.folder.value }),
-  () => showProblem("Could not open the folder picker. Type the path instead."));
-$("settings").onsubmit = event => {
-  event.preventDefault();
-  const switches = { thinking: fields.thinking.checked, can_change: fields.can_change.checked };
-  const saved = api("save_agent", { id: editing?.id, ...Object.fromEntries(new FormData($("settings"))), ...switches });
-  finish(async () => { const id = await saved; if (!editing) order.push(id); });
-};
-$("remove").onclick = () => confirm(`Delete ${editing.name}? The file will be removed.`) && finish(() => api("delete", { kind: "agents", id: editing.id }));
-$("new").onclick = () => openSettings(null);
-$("cancel").onclick = () => dialog.close();
-const last = recall("sessionStorage", "mooha-chat");
-load().then(() => !current && !running && chats.some(chat => chat.id === last) && openChat(last));
+const last = location.hash.slice(1);
+load().then(() => !running && chats.some(chat => chat.id === last) && ACTIONS.open(null, last)).catch(showError);
 text.focus();

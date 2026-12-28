@@ -2,7 +2,7 @@
 name = "mooha"
 dynamic = ["version"]
 requires-python = ">=3.11"
-dependencies = ["httpx", "pypdfium2>=5", "starlette", "uvicorn"]
+dependencies = ["certifi", "pypdfium2>=5"]
 [project.scripts]
 mooha = "mooha.__main__:main"
 [project.optional-dependencies]
