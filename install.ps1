@@ -3,7 +3,7 @@ $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 $python, $target = "$PSScriptRoot\.venv\Scripts\python.exe", "$env:LOCALAPPDATA\Programs\MooHa"
 function Invoke-Python { & $python @args; if ($LASTEXITCODE -ne 0) { throw "Failed: python $args" } }
-if (-not (Test-Path $python)) { throw "Could not find .venv. Follow Getting started in README.md first." }
+if (-not (Test-Path $python)) { throw "Could not find .venv. Follow Development in README.md first." }
 if (Get-Process MooHa -ErrorAction SilentlyContinue) { throw "MooHa is running. Close it and try again." }
 Write-Host "Building MooHa.exe, this takes a minute or two..."
 Invoke-Python -m pip install --quiet --disable-pip-version-check -e ".[app]"
