@@ -20,6 +20,7 @@ aside h2 { padding: 20px 8px 4px; } h2:has(+ ul:empty) { display: none; } aside 
 .who, small, .open, #order { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .edit { width: 36px; height: 36px; color: var(--link); font-size: 20px; }
 @media (hover: hover) { #chats li:not(:hover, :focus-within) .edit { opacity: 0; } }
 #new { flex: none; margin: 10px 4px 4px; padding: 10px; background: var(--accent); color: #fff; font-weight: 600; }
+aside label { padding: 0 8px; min-height: 36px; color: var(--muted); font-size: 13px; }
 section { display: flex; flex-direction: column; min-height: 0; } section > header { text-align: right; padding: 10px 16px; }
 #log { flex: 1; overflow-y: auto; overflow-anchor: none; position: relative; padding: 8px 24px 40px; font-size: 16px; line-height: 1.65; overflow-wrap: anywhere; }
 #log > * { max-width: 720px; margin: 0 auto 28px; } .user > div, .body p { white-space: pre-wrap; } .name, #save { font-weight: 600; }

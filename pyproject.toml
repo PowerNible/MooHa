@@ -1,8 +1,15 @@
 [project]
 name = "mooha"
 dynamic = ["version"]
+description = "Group chat with several local AI agents, powered by Ollama. They can read and edit files in a folder you choose, and ask first."
+readme = "README.md"
+license = "MIT"
+authors = [{name = "PowerNible"}]
+keywords = ["ollama", "local-llm", "ai-agents", "multi-agent", "mcp", "privacy", "desktop-app"]
 requires-python = ">=3.11"
 dependencies = ["certifi", "pypdfium2>=5"]
+[project.urls]
+Homepage = "https://github.com/PowerNible/MooHa"
 [project.scripts]
 mooha = "mooha.__main__:main"
 [project.optional-dependencies]

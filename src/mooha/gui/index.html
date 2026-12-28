@@ -1,12 +1,13 @@
 <!DOCTYPE html>
 <html lang="en">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MooHa</title><link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script>
+<title>MooHa</title><link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css"><script src="/app.js" type="module"></script>
 <aside>
   <h1><img src="/icon.svg" alt="" width="30" height="30">MooHa</h1>
   <h2>Agents</h2><ul id="agents"></ul>
   <button id="new" data-do="settings">+ New agent</button>
   <h2>Chats</h2><ul id="chats" aria-label="Chats"></ul>
+  <label>Language <select id="language"><option value="en">English</option><option value="sv">Svenska</option></select></label>
 </aside>
 <section>
   <header><button id="show-log" class="plain" data-do="log">Log</button><button id="reset" class="plain" data-do="reset">New chat</button></header>

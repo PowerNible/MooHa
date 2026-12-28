@@ -3,7 +3,7 @@ import sys
 
 from PyInstaller.utils.hooks import collect_data_files
 
-analysis = Analysis(["../src/mooha/__main__.py"], pathex=["../src"], datas=collect_data_files("mooha"), hiddenimports=["webview"] * (sys.platform != "linux"))
+analysis = Analysis(["../src/mooha/__main__.py"], pathex=["../src"], datas=[*collect_data_files("mooha"), ("../LICENSE", ".")], hiddenimports=["webview"] * (sys.platform != "linux"))
 program = EXE(PYZ(analysis.pure), analysis.scripts, exclude_binaries=True, name="MooHa", console=sys.platform == "linux", icon="mooha.ico")
 folder = COLLECT(program, analysis.binaries, analysis.datas, name="MooHa")
 if sys.platform == "darwin":

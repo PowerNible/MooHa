@@ -10,7 +10,7 @@ from time import sleep
 from mooha import Problem, Stopped, core, require
 from mooha.model import list_models
 
-PAGES = {"index.html": "text/html", "style.css": "text/css", "app.js": "text/javascript", "icon.svg": "image/svg+xml"}
+PAGES = {"index.html": "text/html", "style.css": "text/css", "app.js": "text/javascript", "icon.svg": "image/svg+xml", "sv.json": "application/json"}
 asked: dict[str, SimpleQueue] = {}  # where the user's answer to a question goes, by the id of the chat
 
 # The functions that the window can call. The arguments arrive as JSON.

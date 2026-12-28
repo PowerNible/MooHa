@@ -1,13 +1,23 @@
-const TEMPLATES = {
-  "Coder": ["You are an experienced programmer. Write simple, readable code and briefly explain why you chose the solution. Say so if anything is unclear.", 0.2],
-  "Critic": ["You look for errors, gaps and weak arguments. Start with the most serious one. Be specific and suggest how it can be fixed.", 0.3],
-  "Planner": ["You break goals down into small steps in the right order. Say what is finished when each step is done.", 0.4],
-  "Idea generator": ["You come up with many different ideas, including unusual ones. Keep each idea to one or two sentences.", 1],
-  "Summarizer": ["You weigh what has been said in the chat into a short final answer. Point out what the participants disagree on.", 0.3],
+const memory = (() => { try { return localStorage; } catch { return {}; } })();  // it may be turned off in the browser
+// Everything is written in English, by the server too. Other languages have a file with translations, where {} is whatever stands in that place.
+const language = memory["mooha-language"] === "sv" ? "sv" : "en";
+const words = language === "en" ? {} : await (await fetch(`/${language}.json`)).json();
+const patterns = Object.keys(words).filter(key => key.includes("{}")).sort((a, b) => b.length - a.length)
+  .map(key => [RegExp(`^${key.split("{}").map(part => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("([^]*)")}$`), words[key]]);
+function t(text) {
+  if (Object.hasOwn(words, text)) return words[text];
+  const [pattern, translated] = patterns.find(([pattern]) => pattern.test(text)) ?? [], parts = pattern?.exec(text);
+  return parts ? translated.replace(/{t?}/g, place => { parts.shift(); return place === "{t}" ? t(parts[0]) : parts[0]; }) : text;  // {t} is translated too
+}
+const TEMPLATES = {  // a name, a role and a temperature to start from
+  coder: [t("Coder"), t("You are an experienced programmer. Write simple, readable code and briefly explain why you chose the solution. Say so if anything is unclear."), 0.2],
+  critic: [t("Critic"), t("You look for errors, gaps and weak arguments. Start with the most serious one. Be specific and suggest how it can be fixed."), 0.3],
+  planner: [t("Planner"), t("You break goals down into small steps in the right order. Say what is finished when each step is done."), 0.4],
+  ideas: [t("Idea generator"), t("You come up with many different ideas, including unusual ones. Keep each idea to one or two sentences."), 1],
+  summary: [t("Summarizer"), t("You weigh what has been said in the chat into a short final answer. Point out what the participants disagree on."), 0.3],
 };
 const $ = id => document.getElementById(id);
 const log = $("log"), text = $("text"), form = $("settings"), fields = form.elements;
-const memory = (() => { try { return localStorage; } catch { return {}; } })();  // it may be turned off in the browser
 let agents = [], blank = {}, chats = [], order = JSON.parse(memory["mooha-order"] ?? "[]");  // order has the ids of the agents that reply
 let current = null, editing = null, queue = [], running = false, stopping = false;  // the open chat, the agent being changed and who is yet to reply
 const byId = id => agents.find(agent => agent.id === id);
@@ -20,7 +30,7 @@ function html(parts, ...values) {
 }
 async function request(action, given = {}) {  // calls a function in server.py
   const options = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(given) };
-  const response = await fetch(`/api/${action}`, options).catch(() => { throw Error("Cannot reach MooHa. Is it running?"); });
+  const response = await fetch(`/api/${action}`, options).catch(() => { throw Error(t("Cannot reach MooHa. Is it running?")); });
   if (response.ok) return response;
   throw Error(await response.json());
 }
@@ -30,9 +40,9 @@ const api = async (action, given) => (await request(action, given)).json();
 const BLOCKS = /^[ \t]*```(.*)\n?([^]*?)(?:^[ \t]*```[ \t]*$|$(?![^]))|^#{1,6}[ \t]+(.+)|((?:^[ \t]*\d+[.)][ \t]+.+\n*)+)|((?:^[ \t]*[-*+][ \t]+.+\n*)+)|((?:^(?![ \t]*(?:```|#{1,6}[ \t]|(?:\d+[.)]|[-*+])[ \t]+\S)).*\S.*\n?)+)/gm;
 const inline = content => new String(html`${content}`.replace(/`([^`\n]+)`|\*\*([^*\n]+)\*\*/g, (_, code, bold) => code ? `<code>${code}</code>` : `<strong>${bold}</strong>`));
 const items = list => list.trim().split(/\n+/).map(item => html`<li>${inline(item.replace(/^\s*\S+\s+/, ""))}</li>`);
-const block = ([, language, code, heading, numbered, list, paragraph]) => paragraph ? html`<p>${inline(paragraph.trimEnd())}</p>`
+const block = ([, kind, code, heading, numbered, list, paragraph]) => paragraph ? html`<p>${inline(paragraph.trimEnd())}</p>`
   : heading ? html`<h3>${inline(heading)}</h3>` : numbered ? html`<ol start="${parseInt(numbered)}">${items(numbered)}</ol>` : list ? html`<ul>${items(list)}</ul>`
-  : html`<div class="code"><div>${language.trim() || "code"}<button class="plain" data-do="copy">Copy</button></div><pre><code>${code.trimEnd()}</code></pre></div>`;
+  : html`<div class="code"><div>${kind.trim() || t("code")}<button class="plain" data-do="copy">${t("Copy")}</button></div><pre><code>${code.trimEnd()}</code></pre></div>`;
 // Returns a function that writes more text in a node. Only the last block can still change, so long replies are as fast as short ones.
 function writer(node) {
   let rest = "";
@@ -43,9 +53,9 @@ function writer(node) {
     rest = rest.slice(blocks.at(-1)?.index);
   };
 }
-const article = (name, steps, body) => html`<article><div class="name">${name}</div><ul class="steps">${steps.map(step => html`<li>${step}</li>`)}</ul>
+const article = (name, steps, body) => html`<article><div class="name">${name}</div><ul class="steps">${steps.map(step => html`<li>${t(step)}</li>`)}</ul>
   <div class="body">${[...body.matchAll(BLOCKS)].map(block)}</div></article>`;
-const entry = ({ author, name, steps, text }) => author === "user" ? html`<div class="user"><div>${text}</div></div>` : article(name, steps, text.trim() || "(empty reply)");
+const entry = ({ author, name, steps, text }) => author === "user" ? html`<div class="user"><div>${text}</div></div>` : article(name, steps, text === "(Interrupted)" ? t("(Interrupted)") : text.trim() || t("(empty reply)"));
 function scrollTo(node) {  // as far down as possible, but with the top visible
   log.scrollTop = node.offsetTop;
   return log.scrollTop;
@@ -55,17 +65,17 @@ function show(content) {
   scrollTo(log.lastElementChild);
   return log.lastElementChild;
 }
-const showError = (error, again) => show(html`<p class="error">${error.message} ${again ? html`<button class="plain" data-do="again">Try again</button>` : ""}</p>`);
+const showError = (error, again) => show(html`<p class="error">${t(error.message)} ${again ? html`<button class="plain" data-do="again">${t("Try again")}</button>` : ""}</p>`);
 
 function update() {
   const focused = document.activeElement?.id;
   document.body.classList.toggle("running", document.querySelector("aside").inert = $("reset").disabled = running);
-  $("order").textContent = order.map(id => byId(id)?.name).join(" → ") || "Choose an agent on the left";
+  $("order").textContent = order.map(id => byId(id)?.name).join(" → ") || t("Choose an agent on the left");
   $("send").disabled = !order.length;
   $("show-log").hidden = !current;
   $("agents").innerHTML = html`${agents.map(({ id, name, model }) => html`<li><button id="pick-${id}" class="pick" role="checkbox" data-do="pick" data-id="${id}"
     aria-checked="${order.includes(id)}"><span class="mark">${order.indexOf(id) + 1 || ""}</span><span class="who">${name}<br><small>${model}</small></span></button>
-    <button class="edit" data-do="settings" data-id="${id}" aria-label="Settings for ${name}">⋯</button></li>`)}`;
+    <button class="edit" data-do="settings" data-id="${id}" aria-label="${t(`Settings for ${name}`)}">⋯</button></li>`)}`;
   document.querySelector("[aria-current]")?.removeAttribute("aria-current");
   $(`open-${current}`)?.setAttribute("aria-current", true);
   $(focused)?.focus();  // the buttons are new, so focus has to move to the one that replaced the old one
@@ -77,7 +87,7 @@ function setOrder(ids) {
 async function load() {
   ({ agents, blank, chats } = await api("get_all"));
   $("chats").innerHTML = html`${chats.map(({ id, title }) => html`<li><button id="open-${id}" class="open" data-do="open" data-id="${id}" title="${title}">${title}</button>
-    <button class="edit" data-do="remove" data-id="${id}" aria-label="Delete the chat ${title}">×</button></li>`)}`;
+    <button class="edit" data-do="remove" data-id="${id}" aria-label="${t(`Delete the chat ${title}`)}">×</button></li>`)}`;
   const kept = order.filter(byId);
   setOrder(kept.length || !agents.length ? kept : [(byId("assistant") ?? agents[0]).id]);
 }
@@ -99,8 +109,8 @@ function setRunning(on) {
 async function reply(id) {
   const node = show(article(byId(id)?.name ?? "Agent", [], "")), write = writer(node.querySelector(".body")), began = Date.now();
   node.ariaBusy = true;  // screen readers wait until everything is done
-  node.insertAdjacentHTML("beforeend", `<p class="waiting">Writing</p>`);
-  const waiting = node.lastElementChild, clock = setInterval(() => { waiting.textContent = `Writing, ${Math.round((Date.now() - began) / 1000)} s`; }, 1000);
+  node.insertAdjacentHTML("beforeend", html`<p class="waiting">${t("Writing")}</p>`);
+  const waiting = node.lastElementChild, clock = setInterval(() => { waiting.textContent = t(`Writing, ${Math.round((Date.now() - began) / 1000)} s`); }, 1000);
   let scrolled = scrollTo(node), last = {}, rest = "";
   try {
     const response = await request("answer", { id: current, agent_id: id }), reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -110,7 +120,7 @@ async function reply(id) {
       rest = lines.pop();
       const events = lines.map(JSON.parse);
       for (last of events) {
-        if (last.step) node.querySelector(".steps").insertAdjacentHTML("beforeend", html`<li>${last.step}</li>`);
+        if (last.step) node.querySelector(".steps").insertAdjacentHTML("beforeend", html`<li>${t(last.step)}</li>`);
         if (last.ask) waiting.insertAdjacentHTML("beforebegin", question(last));
         node.querySelector(".ask")?.scrollIntoView({ block: "nearest" });
         waiting.hidden = Boolean(last.text);  // after a step the model keeps thinking
@@ -118,8 +128,8 @@ async function reply(id) {
       write(events.map(event => event.text ?? "").join(""));
       if (follow) scrolled = scrollTo(node);  // until the reply fills the window
     }
-    if (!last.entry && !stopping) throw Error(last.error ?? "The reply was interrupted.");
-    if (last.entry && !last.entry.text.trim()) write("(empty reply)");
+    if (!last.entry && !stopping) throw Error(last.error ?? t("The reply was interrupted."));
+    if (last.entry && !last.entry.text.trim()) write(t("(empty reply)"));
   } finally {
     clearInterval(clock);
     node.querySelectorAll(".waiting, .ask").forEach(extra => extra.remove());
@@ -128,9 +138,9 @@ async function reply(id) {
   }
 }
 // A question from the agent about whether it may do something. Changes to files are shown line by line.
-const question = ({ ask, detail }) => html`<div class="ask" role="alert"><p>May the agent do this? <code>${ask}</code></p>
-  <pre>${detail.split("\n").map(line => html`<div class="${ask.startsWith("write ") ? { "+": "added", "-": "removed" }[line[0]] : ""}">${line || " "}</div>`)}</pre>
-  ${Object.entries({ yes: "Allow", always: "Always allow", no: "Deny" }).map(([choice, label]) => html`<button class="plain" data-do="decide" data-id="${choice}">${label}</button>`)}</div>`;
+const question = ({ ask, detail }) => html`<div class="ask" role="alert"><p>${t("May the agent do this?")} <code>${ask}</code></p>
+  <pre>${(ask.startsWith("fetch ") ? t(detail) : detail).split("\n").map(line => html`<div class="${ask.startsWith("write ") ? { "+": "added", "-": "removed" }[line[0]] : ""}">${line || " "}</div>`)}</pre>
+  ${Object.entries({ yes: t("Allow"), always: t("Always allow"), no: t("Deny") }).map(([choice, label]) => html`<button class="plain" data-do="decide" data-id="${choice}">${label}</button>`)}</div>`;
 async function run() {  // the agents reply one at a time, so that the next one sees the reply before it
   setRunning(true);
   try {
@@ -147,7 +157,7 @@ function fill(values) {
   }
   $("shown").value = Number(fields.temperature.value).toFixed(1);
 }
-const problem = message => $("problem").textContent = message;
+const problem = message => $("problem").textContent = t(message);
 // Saves or deletes, and closes the dialog if it went well. The button is disabled so that nothing is saved twice.
 async function finish(action, given) {
   $("save").disabled = true;
@@ -165,17 +175,17 @@ async function listModels() {
   show([], "");
   try {
     const names = await api("list_models", { server: fields.server.value });
-    show(names, " (not installed)");
-    problem(names.length ? "" : "No models are installed on the model server.");
+    show(names, ` ${t("(not installed)")}`);
+    problem(names.length ? "" : t("No models are installed on the model server."));
   } catch (error) { problem(error.message); }
 }
-const KINDS = { model: "Model", tool: "Tool", check: "Check", summary: "Summary", approval: "Approval" };
+const KINDS = { model: t("Model"), tool: t("Tool"), check: t("Check"), summary: t("Summary"), approval: t("Approval") };
 const ACTIONS = {  // what the buttons with data-do do. They get the button and its data-id.
   pick: (_, id) => setOrder(order.includes(id) ? order.filter(other => other !== id) : [...order, id]),
   open: async (_, id) => { const entries = await api("get_chat", { id }); if (!running) setCurrent(id, entries); },  // a message may have been sent meanwhile
   reset: () => setCurrent(null, []),
   async remove(_, id) {
-    if (!confirm(`Delete the chat "${chats.find(chat => chat.id === id).title}"?`)) return;
+    if (!confirm(t(`Delete the chat "${chats.find(chat => chat.id === id).title}"?`))) return;
     await api("delete", { kind: "chats", id });
     if (current === id) setCurrent(null, []);
     await load();
@@ -184,14 +194,14 @@ const ACTIONS = {  // what the buttons with data-do do. They get the button and 
   again: button => { button.parentElement.remove(); run(); },
   decide: (button, choice) => { button.parentElement.remove(); return api("decide", { id: current, choice }); },
   async copy(button) {
-    button.textContent = await navigator.clipboard.writeText(button.parentElement.nextSibling.textContent).then(() => "Copied", () => "Could not copy");
-    setTimeout(() => { button.textContent = "Copy"; }, 1500);
+    button.textContent = await navigator.clipboard.writeText(button.parentElement.nextSibling.textContent).then(() => t("Copied"), () => t("Could not copy"));
+    setTimeout(() => { button.textContent = t("Copy"); }, 1500);
   },
   async log() {  // what the model got and answered, what the tools did and how long everything took
     const plain = value => typeof value === "string" ? value : JSON.stringify(value, null, 2).replaceAll("\\n", "\n");
     $("rows").innerHTML = html`${(await api("get_log", { id: current })).map(({ time, kind, seconds, ...data }) => html`<details>
       <summary>${KINDS[kind]} ${data.name ?? data.rule ?? data.command ?? data.model} <small>${data.usage ? `${data.usage.prompt_tokens} + ${data.usage.completion_tokens} tokens, ` : ""}
-        ${seconds} s, at ${time.slice(11)}</small></summary><pre>${Object.entries(data).map(([key, value]) => `${key}: ${plain(value)}`).join("\n\n")}</pre></details>`)}`;
+        ${t(`${seconds} s, at ${time.slice(11)}`)}</small></summary><pre>${Object.entries(data).map(([key, value]) => `${key}: ${plain(value)}`).join("\n\n")}</pre></details>`)}`;
     $("trace").showModal();
   },
   async settings(_, id) {
@@ -199,13 +209,13 @@ const ACTIONS = {  // what the buttons with data-do do. They get the button and 
     editing = byId(id);
     fields.model.replaceChildren();
     fill({ ...blank, server: byId(order[0])?.server ?? blank.server, ...editing, template: "" });
-    $("title").textContent = editing ? "Settings" : "New agent";
+    $("title").textContent = editing ? t("Settings") : t("New agent");
     [$("delete").hidden, $("folder").hidden] = [!editing, !window.pywebview];  // pywebview only exists in the program's own window
     $("dialog").showModal();
     listModels();
   },
   folder: async () => fill({ folder: await window.pywebview.api.pick_folder() ?? fields.folder.value }),
-  delete: () => confirm(`Delete ${editing.name}? The file will be removed.`) && finish("delete", { kind: "agents", id: editing.id }),
+  delete: () => confirm(t(`Delete ${editing.name}? The file will be removed.`)) && finish("delete", { kind: "agents", id: editing.id }),
   cancel: () => $("dialog").close(),
 };
 document.onclick = event => {
@@ -241,11 +251,19 @@ form.onsubmit = event => {
 };
 fields.server.onchange = listModels;
 fields.temperature.oninput = () => fill({});
-fields.template.innerHTML = html`<option value="">Choose</option>${Object.keys(TEMPLATES).map(name => html`<option>${name}</option>`)}`;
+fields.template.innerHTML = html`<option value="">${t("Choose")}</option>${Object.entries(TEMPLATES).map(([key, [name]]) => html`<option value="${key}">${name}</option>`)}`;
 fields.template.onchange = () => {
-  const [system_prompt, temperature] = TEMPLATES[fields.template.value] ?? [];
-  if (system_prompt) fill({ system_prompt, temperature, name: fields.name.value || fields.template.value });
+  const [name, system_prompt, temperature] = TEMPLATES[fields.template.value] ?? [];
+  if (system_prompt) fill({ system_prompt, temperature, name: fields.name.value || name });
 };
+if (language !== "en") {  // the page itself is in English too
+  document.documentElement.lang = language;
+  const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (texts.nextNode()) texts.currentNode.data = texts.currentNode.data.replace(/\S[^]*\S/, found => t(found));
+  for (const name of ["placeholder", "title", "aria-label"]) document.querySelectorAll(`[${name}]`).forEach(node => node.setAttribute(name, t(node.getAttribute(name))));
+}
+$("language").value = language;
+$("language").onchange = () => { memory["mooha-language"] = $("language").value; location.reload(); };
 const last = location.hash.slice(1);
 load().then(() => !running && chats.some(chat => chat.id === last) && ACTIONS.open(null, last)).catch(showError);
 text.focus();

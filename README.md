@@ -11,18 +11,23 @@ Run AI agents on your own computer. Give each agent a role and a model, and let 
 - **Your chats stay with you.** MooHa refuses model servers on the internet and Ollama's cloud models, and never contacts anything on its own. An agent that uses the web only sends the searches and addresses you allow.
 - **Replies appear as they are written.** If you stop one, what was written so far is kept.
 - **Saved chats** in the sidebar, on Windows, macOS and Linux. Use MooHa in the browser, in the terminal or, on Windows and macOS, as a program with its own window.
+- **In English or Swedish.** Choose the language of the window at the bottom of the sidebar.
 
 ## Getting started
 1. Install [Ollama](https://ollama.com/download) and get a model. The starter agent uses `ollama pull qwen3.5:9b` (7.6 GB). On a smaller machine, pull a smaller model and select it in the agent's settings.
-2. Install MooHa with [uv](https://docs.astral.sh/uv/getting-started/installation/), which also gets Python if you need it. Then start it with `mooha`. It opens in your browser and runs until you press Ctrl+C in the terminal.
-```
-uv tool install git+https://github.com/PowerNible/MooHa
-mooha
-```
+2. Download MooHa and start it. You need nothing else.
+   - **Windows:** [the installer](https://github.com/PowerNible/MooHa/releases/latest/download/MooHa-windows-amd64-setup.exe), or [a zip file](https://github.com/PowerNible/MooHa/releases/latest/download/MooHa-windows-amd64.zip) that runs without being installed.
+   - **macOS** with Apple silicon: [the app](https://github.com/PowerNible/MooHa/releases/latest/download/MooHa-macos-arm64.zip).
+   - **Linux:** [the program](https://github.com/PowerNible/MooHa/releases/latest/download/MooHa-linux-x86_64.tar.gz). It opens in your browser.
 3. If agents should run commands, install [Docker](https://docs.docker.com/get-started/get-docker/). MooHa asks before it builds the sandbox the first time, which takes a few minutes and about 2 GB.
 
-- **Ready-made programs** for Windows, macOS (Apple silicon) and Linux are added to [Releases](https://github.com/PowerNible/MooHa/releases) with every version from 0.3.0. On Windows and macOS they have their own window. They are not signed, so both systems warn the first time you open them.
-- **Update** with `uv tool upgrade mooha`. Agents and chats are kept in `%APPDATA%\MooHa` on Windows and `~/.local/share/MooHa` on other systems, or in the folder `MOOHA_HOME` points to.
+- **The programs are not signed,** so Windows and macOS warn the first time you open them. All versions are under [Releases](https://github.com/PowerNible/MooHa/releases).
+- **With [uv](https://docs.astral.sh/uv/getting-started/installation/)** instead, which also gets Python if you need it. MooHa then opens in your browser and runs until you press Ctrl+C in the terminal. Run the first line again to update.
+```
+uv tool install --force https://github.com/PowerNible/MooHa/archive/refs/heads/main.zip
+mooha
+```
+- **To update** a program, download it again. Agents and chats are kept in `%APPDATA%\MooHa` on Windows and `~/.local/share/MooHa` on other systems, or in the folder `MOOHA_HOME` points to.
 - **In the terminal:** `mooha chat` talks to the starter agent, and `mooha chat agent-coder` to the one in `agents/agent-coder.toml`. Ctrl+C stops a reply, and `exit` ends the chat. These chats are saved with the others.
 
 ## In your code editor
@@ -68,4 +73,7 @@ python -m venv .venv
 - **Try your changes** with `.venv/bin/python -m mooha`. Set `MOOHA_HOME` to another folder first if you want to keep your own agents and chats out of it. The server only accepts connections from your own computer.
 - **How it fits together:** `core.py` runs the agents and keeps the chats, on top of `model.py` (the model server), `bench.py` (permissions, notes and the log), `tools.py` (what agents can do) and `web.py` (searches and web pages). `servers.py` talks to MCP servers and language servers, and `sandbox.py` starts them. `acp.py` (code editors), `__main__.py` (the terminal) and `gui/` build on the rest, never the other way around. Everything that can be stopped runs inside `bench.stoppable`.
 - **A new tool** is a function with `@tool`. If it changes anything, it must call `bench.ask` first. A new language is one line in `servers.py`.
-- **Every push** is tested on Windows, macOS and Linux. The test of the sandbox is skipped if Docker or the image `mooha-sandbox` is missing. To publish a version, change it in `src/mooha/__init__.py` and push a tag such as `v0.3.0`. The programs are then built, checked and added to a release.
+- **Every push** is tested on Windows, macOS and Linux. The test of the sandbox is skipped if Docker or the image `mooha-sandbox` is missing. To publish a version, change it in `src/mooha/__init__.py` and push a tag such as `v0.3.0`. The programs are then built, checked and added to a release, and the package is sent to PyPI.
+
+## License
+[MIT](LICENSE)
