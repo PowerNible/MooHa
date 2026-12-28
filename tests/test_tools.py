@@ -1,5 +1,6 @@
 import json, os, shutil, subprocess, sys, time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import TCPServer
 from threading import Thread
 from zipfile import ZipFile
 
@@ -211,7 +212,7 @@ def test_fetch_asks_about_every_host(run, bench):
             self.wfile.write("<style>p {}</style><h1>Heading</h1>\n\n<p>Caf&eacute; é</p>".encode())
         def log_message(self, *_):
             pass
-    with HTTPServer(("127.0.0.1", 0), Web) as web:
+    with TCPServer(("127.0.0.1", 0), Web) as web:  # HTTPServer looks up its own name, which takes half a minute on some Macs
         port = web.server_address[1]
         Thread(target=web.serve_forever, args=[0.01], daemon=True).start()
         assert run("fetch_url", url=f"http://localhost:{port}/")[0] == "Heading\nCafé é"
