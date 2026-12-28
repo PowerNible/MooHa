@@ -153,11 +153,11 @@ async function reply(id, team) {
           await load();
         }
         fresh += last.text ?? "";
-        node.querySelector(".ask")?.scrollIntoView({ block: "nearest" });
         waiting.hidden = Boolean(last.text);  // after a step the model keeps thinking
       }
       flush();
       if (follow) scrolled = scrollTo(node);  // until the reply fills the window
+      node.querySelector(".ask")?.scrollIntoView({ block: "nearest" });  // the user has to see it, even below a long reply
     }
     if (!last.entry && !stopping) throw Error(last.error ?? t("The reply was interrupted."));
     if (last.entry && !last.entry.text.trim()) main(t("(empty reply)"));

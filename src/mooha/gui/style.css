@@ -26,7 +26,7 @@ section { display: flex; flex-direction: column; min-height: 0; } section > head
 #log { flex: 1; overflow-y: auto; overflow-anchor: none; position: relative; padding: 8px 24px 40px; font-size: 16px; line-height: 1.65; overflow-wrap: anywhere; }
 #log > * { max-width: 720px; margin: 0 auto 28px; } .user > div, .body p { white-space: pre-wrap; } .name, #save { font-weight: 600; }
 .user > div { width: fit-content; max-width: 80%; margin-left: auto; padding: 10px 16px; border-radius: 16px; background: var(--fill); }
-.body > * { margin: 14px 0; } .body > :first-child { margin-top: 4px; } .body h3 { font-size: 18px; } .body :is(ul, ol) { padding-left: 26px; } .steps li { white-space: pre-line; }
+.body > * { margin: 14px 0; } .body > :first-child { margin-top: 4px; } .body h3 { font-size: 18px; } .body :is(ul, ol) { padding-left: 26px; } .body ul { list-style: disc; } .steps li { white-space: pre-line; }
 pre, code { font: 14px/1.55 ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace; } pre { padding: 6px 11px 14px; overflow: auto; }
 :not(pre) > code, .code { background: var(--side); border: 1px solid var(--line); border-radius: 8px; padding: 0 5px; }
 .code > div { display: flex; justify-content: space-between; align-items: center; padding-left: 11px; }
