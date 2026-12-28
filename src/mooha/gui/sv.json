@@ -1,4 +1,12 @@
 {
+"Undid the changes to {}": "Ångrade ändringarna i {}",
+"Undo": "Ångra",
+"Redo": "Gör om",
+"Files that were changed by commands are not included": "Filer som kommandon har ändrat ingår inte",
+"Wait until the reply is finished.": "Vänta tills svaret är klart.",
+"There is nothing to undo.": "Det finns inget att ångra.",
+"Nothing was changed, because these files have been changed since then: {}": "Inget ändrades, eftersom de här filerna har ändrats sedan dess: {}",
+"Nothing was changed, because a file could not be written: {}": "Inget ändrades, eftersom en fil inte kunde skrivas: {}",
 "(Interrupted)": "(Avbrutet)",
 "(empty reply)": "(tomt svar)",
 "(not installed)": "(inte installerad)",

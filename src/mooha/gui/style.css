@@ -30,6 +30,7 @@ section { display: flex; flex-direction: column; min-height: 0; } section > head
 pre, code { font: 14px/1.55 ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace; } pre { padding: 6px 11px 14px; overflow: auto; }
 :not(pre) > code, .code { background: var(--side); border: 1px solid var(--line); border-radius: 8px; padding: 0 5px; }
 .code > div { display: flex; justify-content: space-between; align-items: center; padding-left: 11px; }
+.changes { margin-top: 10px; color: var(--muted); font-size: 13px; .error { display: block; } } .running .changes button { visibility: hidden; }
 .waiting { color: var(--muted); animation: breathe 1.8s infinite; } @keyframes breathe { 50% { opacity: .45; } }
 blockquote { padding: 6px 0; } .ask .caption { padding-bottom: 6px; } .ask { border: 1px solid var(--line); border-radius: 12px; padding: 12px; } :is(.ask, #trace) pre { max-height: 40vh; white-space: pre-wrap; }
 .task { margin: 8px 0; border: 1px solid var(--line); border-radius: 12px; background: var(--card); white-space: normal;

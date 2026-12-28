@@ -61,10 +61,13 @@ function writer(node) {
 }
 const content = (steps, body) => html`<ul class="steps">${steps.map(step => step.steps ? task(step) : html`<li>${t(step)}</li>`)}</ul>
   <div class="body">${[...body.matchAll(BLOCKS)].map(block)}</div>`;
-const article = (name, steps, body) => html`<article><div class="name">${name}</div>${content(steps, body)}</article>`;
+// The files that a reply changed, with a button that undoes it.
+const changed = ({ id, files, undone }) => html`<p class="changes"><span>${undone ? t(`Undid the changes to ${files.join(", ")}`) : t(`Changed ${files.join(", ")}`)}</span>
+  <button class="plain" data-do="undo" data-id="${id}" title="${t("Files that were changed by commands are not included")}">${undone ? t("Redo") : t("Undo")}</button></p>`;
+const article = (name, steps, body, changes) => html`<article><div class="name">${name}</div>${content(steps, body)}${changes ? changed(changes) : ""}</article>`;
 // What a subagent was asked to do, and what it did. It is a step in the main agent's reply.
 const task = ({ name, task, steps, text, done }) => html`<li><details class="task ${done ? "done" : ""}"><summary><b>${name}</b><span>${task}</span></summary>${content(steps, text)}</details></li>`;
-const entry = ({ author, name, steps, text }) => author === "user" ? html`<div class="user"><div>${text}</div></div>` : article(name, steps, text === "(Interrupted)" ? t("(Interrupted)") : text.trim() || t("(empty reply)"));
+const entry = ({ author, name, steps, text, changes }) => author === "user" ? html`<div class="user"><div>${text}</div></div>` : article(name, steps, text === "(Interrupted)" ? t("(Interrupted)") : text.trim() || t("(empty reply)"), changes);
 function scrollTo(node) {  // as far down as possible, but with the top visible
   log.scrollTop = node.offsetTop;
   return log.scrollTop;
@@ -165,6 +168,7 @@ async function reply(id, team) {
     }
     if (!last.entry && !stopping) throw Error(last.error ?? t("The reply was interrupted."));
     if (last.entry && !last.entry.text.trim()) main(t("(empty reply)"));
+    if (last.entry?.changes) node.insertAdjacentHTML("beforeend", changed(last.entry.changes));
   } finally {
     clearInterval(clock);
     node.querySelectorAll(".waiting, .ask").forEach(extra => extra.remove());
@@ -237,6 +241,17 @@ const ACTIONS = {  // what the buttons with data-do do. They get the button and 
   stop: button => { stopping = button.disabled = true; return api("stop", { id: current }); },
   again: button => { button.parentElement.remove(); run(); },
   decide: (button, choice) => { button.parentElement.remove(); return api("decide", { id: current, choice }); },
+  async undo(button, id) {
+    const place = button.parentElement;
+    button.disabled = true;
+    try {
+      place.outerHTML = changed(await api("undo", { id: current, changes: id }));
+    } catch (error) {  // shown here, because the reply may be far up in the chat
+      place.querySelector(".error")?.remove();
+      place.insertAdjacentHTML("beforeend", html`<span class="error" role="alert">${t(error.message)}</span>`);
+      button.disabled = false;
+    }
+  },
   async copy(button) {
     button.textContent = await navigator.clipboard.writeText(button.parentElement.nextSibling.textContent).then(() => t("Copied"), () => t("Could not copy"));
     setTimeout(() => { button.textContent = t("Copy"); }, 1500);

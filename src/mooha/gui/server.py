@@ -47,7 +47,7 @@ def decide(id: str, choice: str) -> None:
         asked.pop(id).put(choice)
 
 ACTIONS = {"list_models": list_models, "get_all": get_all, "get_chat": core.load_chat, "get_log": get_log, "save_agent": save_agent,
-           "send": core.send, "delete": core.delete, "stop": stop, "decide": decide}
+           "send": core.send, "delete": core.delete, "stop": stop, "decide": decide, "undo": core.undo_changes}
 
 def explain(error: Exception) -> str:
     return str(error) if isinstance(error, Problem) else "Something is wrong with the request."
