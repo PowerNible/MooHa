@@ -38,6 +38,7 @@ def model(tmp_path, monkeypatch):
     monkeypatch.setattr(core, "HOME", tmp_path / "home")
     with ThreadingTCPServer(("127.0.0.1", 0), Server) as server:
         server.handle_error = lambda *_: None  # MooHa may hang up in the middle of an answer
+        server.daemon_threads = True
         threading.Thread(target=server.serve_forever, args=[0.01], daemon=True).start()
         model = SimpleNamespace(answers=[], seen=[], url=f"http://127.0.0.1:{server.server_address[1]}/v1")
         yield model

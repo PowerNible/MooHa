@@ -183,7 +183,9 @@ def test_images_are_fetched_after_a_question(run, bench, tmp_path, monkeypatch):
             run) [ -e {tmp_path}/image ] || {{ echo "Error response from daemon: $(cat {tmp_path}/reason)"; exit 125; }}; exec sh;;
             pull|build) touch {tmp_path}/image;;
         esac""")
-    (tmp_path / "bin/docker").chmod(0o755)
+    (tmp_path / "bin/timeout").write_text('#!/bin/sh\nshift\nexec "$@"')  # macOS does not have one, but the images do
+    for program in ("docker", "timeout"):
+        (tmp_path / "bin" / program).chmod(0o755)
     (tmp_path / "reason").write_text("No such image: x")
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
     bench.agent.sandbox, bench.agent.allow, bench.says_yes = "x", ["run *"], False
