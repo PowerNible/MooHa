@@ -150,6 +150,12 @@ def test_long_results_are_saved(run, bench):
     assert len(result) < 300 and "line 0\n" in result and "[Exit code 0]" in result
     assert run("search_files", query="line 50", path=".mooha")[0] == ".mooha/result-1.txt:51: line 50"
 
+def test_going_around_in_circles(run, folder):
+    (folder / "a.txt").write_text("line\n" * 30)
+    first, second, third = (run(path="a.txt")[0] for _ in range(3))
+    assert "same result" not in first and second == third == f"{first}\n\n[This is the same result as before. Do something else, or reply with what you know.]"
+    assert [run("search_files", query=query)[0] == "[No matches]" for query in ("cow", "milk", "cow")] == [True, True, False]  # other calls may give the same
+
 @pytest.mark.skipif(not shutil.which("docker") or subprocess.run(["docker", "image", "inspect", IMAGE], capture_output=True).returncode != 0,
                     reason=f"needs Docker and {IMAGE}")
 def test_sandbox(run, bench, folder, monkeypatch):
@@ -192,7 +198,7 @@ def test_images_are_fetched_after_a_question(run, bench, tmp_path, monkeypatch):
     bench.agent.sandbox, bench.agent.allow, bench.says_yes = "x", ["run *"], False
     assert "said no" in run("run_command", command="echo hi")[0] and "already said no" in run("run_command", command="echo hi")[0]
     bench.refused, bench.says_yes = [], True
-    assert run("run_command", command="echo hi")[0] == run("run_command", command="echo hi")[0] == "hi\n[Exit code 0]"
+    assert [run("run_command", command=f"echo {word}")[0] for word in ("hi", "you")] == ["hi\n[Exit code 0]", "you\n[Exit code 0]"]
     assert (tmp_path / "calls").read_text().split() == ["run", "run", "run", "pull", "run"] and bench.asked == [("download x", "docker pull x")] * 2
     bench.agent.network = True  # what was allowed without a network is not allowed with it
     run("run_command", command="echo hi")

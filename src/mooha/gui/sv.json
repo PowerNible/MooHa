@@ -155,7 +155,6 @@
 "old_text is in {} places in the file, but must be in exactly one. Read the file and include more lines.": "old_text finns på {} ställen i filen, men måste finnas på exakt ett.",
 "on the computer": "på datorn",
 "the folder": "mappen",
-"{} cannot use tools. Choose another model, or remove the agent's folder and turn off its access to the web.": "{} kan inte använda verktyg. Välj en annan modell, eller ta bort agentens mapp och stäng av webben.",
 "{} does not contain the name {}.": "{} innehåller inte namnet {}.",
 "{} has stopped. Check that it is installed {}.": "{} har stannat. Kontrollera att det är installerat {t}.",
 "{} is on the internet. MooHa only uses models on this computer or the local network.": "{} ligger på internet. MooHa använder bara modeller på den här datorn eller i det lokala nätverket.",
@@ -175,5 +174,13 @@
 "It gets the same model and folder as {}, but can only read until you change its settings.": "Den får samma modell och mapp som {}, men kan bara läsa tills du ändrar dess inställningar.",
 "Add": "Lägg till",
 "Create": "Skapa",
-"No thanks": "Nej tack"
+"No thanks": "Nej tack",
+"{} cannot use tools. Choose another model, or let the agent work without a folder, the web and subagents.": "{} kan inte använda verktyg. Välj en annan modell, eller låt agenten arbeta utan mapp, webb och subagenter.",
+"Added {} as a subagent": "La till {} som subagent",
+"You said no to {}": "Du sa nej till {}",
+"{} is already in the team.": "{} är redan med.",
+"There is no subagent {}. You have: {}.": "Det finns ingen subagent {}. Du har: {}.",
+"Write a role for the new subagent.": "Skriv en roll för den nya subagenten.",
+"It gets the same model as {}, but no folder until you choose one in its settings.": "Den får samma modell som {}, men ingen mapp förrän du väljer en i dess inställningar.",
+"Went around in circles and had to answer": "Gick i cirklar och fick svara"
 }

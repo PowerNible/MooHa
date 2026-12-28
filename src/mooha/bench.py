@@ -40,15 +40,22 @@ def find_tools(bench, query: str) -> str:
     bench.hidden -= {*best}
     return f"You can now use: {', '.join(best)}"
 
+def tools_for(agent, leads: bool = False) -> dict[str, Tool]:
+    """The tools that an agent can use with its settings."""
+    names = agent.tools or [name for name in TOOLS if leads and not TOOLS[name].needs]  # the main agent can always make plans
+    tools = {name: TOOLS[name] for name in names if name in TOOLS and (agent.folder or TOOLS[name].needs in ("", "can_browse"))}
+    # Without a folder, the web or subagents there is nothing to use the others for.
+    return tools if agent.folder or leads or any(tool.needs == "can_browse" for tool in tools.values()) else {}
+
 class Bench:
-    def __init__(self, agent, state: Path, confirm):
+    def __init__(self, agent, state: Path, confirm, leads: bool = False):
         self.agent, self.state, self.confirm = agent, state.resolve(), confirm
         self.folder = Path(agent.folder).resolve() if agent.folder else self.state
         self.limit = min(agent.context * 3 // 4, 30_000)  # characters in one tool result, so at most a quarter of the context
-        self.tools = {name: TOOLS[name] for name in agent.tools if name in TOOLS and (agent.folder or TOOLS[name].needs in ("", "can_browse"))}
-        if not agent.folder and not self.can("can_browse"):  # then there is nothing to use them for
-            self.tools = {}
+        self.tools = tools_for(agent, leads)
         self.hidden, self.refused, self.changed, self.failure, self.waited = set(), [], False, "", 0.0
+        self.done, self.repeated = [], 0  # the calls so far, and how many of the last few that gave the same as the latest one
+        self.written: set[str] = set()  # the files that have really been changed, whatever the model says
         self.stopped, self.interrupt = False, lambda: None
 
     def can(self, need: str) -> bool:
@@ -57,7 +64,7 @@ class Bench:
     @contextmanager
     def stoppable(self, interrupt):
         """Everything that may take long happens in here, so that the user can stop it. Only then is interrupt called, from another thread."""
-        self.interrupt = interrupt
+        outer, self.interrupt = self.interrupt, interrupt  # a subagent's whole task is stoppable, and so is each question it asks
         try:
             if self.stopped:  # it came just before
                 self.stop()
@@ -65,7 +72,7 @@ class Bench:
         except KeyboardInterrupt:
             self.stop()
         finally:
-            self.interrupt = lambda: None
+            self.interrupt = outer
             if self.stopped:
                 raise Stopped
 
@@ -139,7 +146,8 @@ class Bench:
             require(before == (load(file) if file.exists() else b""), "Someone else changed the file in the meantime. Read it again.")
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(data)
-        self.changed |= not own
+        if not own:
+            self.changed, self.written = True, self.written | {name.as_posix()}
         return "The file is saved." + ("" if own else servers.new_errors(self, name.as_posix(), old, new))
 
     def run(self, call: dict) -> tuple[str, str]:
@@ -158,6 +166,11 @@ class Bench:
             result = f"Error: {reason}" + (f"\nThe arguments must follow {json.dumps(tool.parameters, ensure_ascii=False)}" if tool and not given else "")
             step = f"Could not use {name[:60]}: {reason[:300]}"
         call["arguments"] = json.dumps(given)  # broken JSON must not be included the next time the chat is sent
+        latest = name, result, len(result) < 100 and given  # other calls may well give the same short result, such as "The file is saved."
+        self.repeated = self.done[-7:].count(latest)
+        self.done.append(latest)
+        if self.repeated:
+            result += "\n\n[This is the same result as before. Do something else, or reply with what you know.]"
         self.log("tool", began + self.waited, name=name, arguments=given, result=result)
         return result, step
 
@@ -184,10 +197,10 @@ class Bench:
         return "The check found errors" if self.failure else "The check passed"
 
     def unfinished(self) -> str:
-        """What is left to do when the model seems to think it is done. Empty if the agent cannot change anything anyway."""
+        """What is left to do when the model seems to think it is done. Empty if the agent can only read files, and not carry out a plan."""
         left = re.search(r"^- \[ \] (.*)", self.recall("plan.md"), re.MULTILINE)
         plan = left and f"The plan is not finished. Next step: {left[1]}\nDo it and tick it off with finish_step, or explain what is stopping you."
-        return (self.failure or plan) if self.can("can_change") or self.can("can_browse") else ""
+        return (self.failure or plan) if any(map(self.can, ("can_change", "can_browse", "can_lead"))) else ""
 
     def memory(self) -> str:
         """The plan and the notes, which the model sees again in every reply."""

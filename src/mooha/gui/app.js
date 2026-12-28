@@ -55,11 +55,11 @@ function writer(node) {
     rest = rest.slice(blocks.at(-open).index);
   };
 }
-const content = (steps, body) => html`<ul class="steps">${steps.map(step => step.task ? task(step) : html`<li>${t(step)}</li>`)}</ul>
+const content = (steps, body) => html`<ul class="steps">${steps.map(step => step.steps ? task(step) : html`<li>${t(step)}</li>`)}</ul>
   <div class="body">${[...body.matchAll(BLOCKS)].map(block)}</div>`;
 const article = (name, steps, body) => html`<article><div class="name">${name}</div>${content(steps, body)}</article>`;
 // What a subagent was asked to do, and what it did. It is a step in the main agent's reply.
-const task = ({ name, task, steps = [], text = "" }) => html`<li><details class="task"><summary><b>${name}</b> ${task}</summary>${content(steps, text)}</details></li>`;
+const task = ({ name, task, steps, text, done }) => html`<li><details class="task ${done ? "done" : ""}"><summary><b>${name}</b><span>${task}</span></summary>${content(steps, text)}</details></li>`;
 const entry = ({ author, name, steps, text }) => author === "user" ? html`<div class="user"><div>${text}</div></div>` : article(name, steps, text === "(Interrupted)" ? t("(Interrupted)") : text.trim() || t("(empty reply)"));
 function scrollTo(node) {  // as far down as possible, but with the top visible
   log.scrollTop = node.offsetTop;
@@ -119,8 +119,8 @@ function setRunning(on) {
 }
 // Fetches a reply and shows it as it is written. Each line from the server is an event.
 async function reply(id, team) {
-  const node = show(article(byId(id)?.name ?? "Agent", [], "")), main = writer(node.querySelector(".body")), began = Date.now();
-  let place = node, write = main, fresh = "";  // place is the reply, or the task that a subagent is working on
+  const { name = "Agent", folder } = byId(id) ?? {}, node = show(article(name, [], "")), main = writer(node.querySelector(".body")), began = Date.now();
+  let place = node, worker = name, write = main, fresh = "";  // the place is the reply, or the task that a subagent is working on
   node.ariaBusy = true;  // screen readers wait until everything is done
   node.insertAdjacentHTML("beforeend", html`<p class="waiting">${t("Writing")}</p>`);
   const waiting = node.lastElementChild, clock = setInterval(() => { waiting.textContent = t(`Writing, ${Math.round((Date.now() - began) / 1000)} s`); }, 1000);
@@ -134,18 +134,24 @@ async function reply(id, team) {
       rest = lines.pop();
       const events = lines.map(JSON.parse);
       for (last of events) {
-        if ("task" in last) {  // a subagent begins, or is done if there is no task
+        if (last.step?.steps) {  // what follows is the work of a subagent, until it is done
           flush();
-          if (place !== node) place.open = place.ariaBusy = false;
-          if (last.task) node.querySelector(".steps").insertAdjacentHTML("beforeend", task(last));
-          place = last.task ? node.querySelector(".steps").lastElementChild.firstElementChild : node;
-          if (last.task) place.open = place.ariaBusy = true;
-          write = last.task ? writer(place.querySelector(".body")) : main;
+          node.querySelector(".steps").insertAdjacentHTML("beforeend", task(last.step));
+          [place, worker] = [node.querySelector(".steps").lastElementChild.firstElementChild, last.step.name];
+          write = writer(place.querySelector(".body"));
+          place.open = place.ariaBusy = true;
+        } else if (last.step) place.querySelector(".steps").insertAdjacentHTML("beforeend", html`<li>${t(last.step)}</li>`);
+        if ("done" in last) {
+          flush();
+          place.open = place.ariaBusy = false;
+          place.classList.toggle("done", last.done);
+          [place, worker, write] = [node, name, main];
         }
-        if (last.step) place.querySelector(".steps").insertAdjacentHTML("beforeend", html`<li>${t(last.step)}</li>`);
-        if (last.ask) waiting.insertAdjacentHTML("beforebegin", question(last));
-        if (last.suggest) waiting.insertAdjacentHTML("beforebegin", suggestion(last));
-        if (last.added) { order.push(last.added); await load(); }
+        if (last.ask) waiting.insertAdjacentHTML("beforebegin", /^(add|create) /.test(last.ask) ? suggestion(last, name, folder) : question(last, team && worker));
+        if (last.added) {
+          order.push(last.added);
+          await load();
+        }
         fresh += last.text ?? "";
         node.querySelector(".ask")?.scrollIntoView({ block: "nearest" });
         waiting.hidden = Boolean(last.text);  // after a step the model keeps thinking
@@ -158,18 +164,22 @@ async function reply(id, team) {
   } finally {
     clearInterval(clock);
     node.querySelectorAll(".waiting, .ask").forEach(extra => extra.remove());
-    node.ariaBusy = place.ariaBusy = null;
+    node.ariaBusy = null;
     if (!last.entry) node.remove();
   }
 }
 // A question from the agent about whether it may do something. Changes to files are shown line by line.
-const question = ({ ask, detail, name }) => html`<div class="ask" role="alert"><p>${name ? t(`May ${name} do this?`) : t("May the agent do this?")} <code>${ask}</code></p>
+const choices = given => Object.entries(given).map(([choice, label]) => html`<button class="plain" data-do="decide" data-id="${choice}">${label}</button>`);
+const question = ({ ask, detail }, name) => html`<div class="ask" role="alert"><p>${name ? t(`May ${name} do this?`) : t("May the agent do this?")} <code>${ask}</code></p>
   <pre>${(ask.startsWith("fetch ") ? t(detail) : detail).split("\n").map(line => html`<div class="${ask.startsWith("write ") ? { "+": "added", "-": "removed" }[line[0]] : ""}">${line || " "}</div>`)}</pre>
-  ${Object.entries({ yes: t("Allow"), always: t("Always allow"), no: t("Deny") }).map(([choice, label]) => html`<button class="plain" data-do="decide" data-id="${choice}">${label}</button>`)}</div>`;
-// The main agent wants one more subagent, either one that exists or a new one with a role that it has written.
-const suggestion = ({ by, suggest, role, known }) => html`<div class="ask" role="alert"><p>${known ? t(`${by} suggests ${suggest} as a subagent`) : t(`${by} suggests a new subagent, ${suggest}`)}</p>
-  <blockquote>${known ? "" : `${t("Role")}: `}${role}</blockquote>${known ? "" : html`<p class="caption">${t(`It gets the same model and folder as ${by}, but can only read until you change its settings.`)}</p>`}
-  ${Object.entries({ yes: known ? t("Add") : t("Create"), no: t("No thanks") }).map(([choice, label]) => html`<button class="plain" data-do="decide" data-id="${choice}">${label}</button>`)}</div>`;
+  ${choices({ yes: t("Allow"), always: t("Always allow"), no: t("Deny") })}</div>`;
+// The main agent wants another subagent, either one that exists or a new one with a role that it has written.
+function suggestion({ ask, detail }, name, folder) {
+  const who = ask.replace(/^\S+ /, ""), [reason, role] = detail.split(/\n([^]*)/);
+  return html`<div class="ask" role="alert"><p>${role ? t(`${name} suggests a new subagent, ${who}`) : t(`${name} suggests ${who} as a subagent`)}</p><blockquote>${reason}</blockquote>
+    ${role ? html`<blockquote>${t("Role")}: ${role}</blockquote><p class="caption">${folder ? t(`It gets the same model and folder as ${name}, but can only read until you change its settings.`)
+    : t(`It gets the same model as ${name}, but no folder until you choose one in its settings.`)}</p>` : ""}${choices({ yes: role ? t("Create") : t("Add"), no: t("No thanks") })}</div>`;
+}
 async function run() {  // the agents reply one at a time, so that the next one sees the reply before it
   setRunning(true);
   try {
@@ -230,7 +240,7 @@ const ACTIONS = {  // what the buttons with data-do do. They get the button and 
   async log() {  // what the model got and answered, what the tools did and how long everything took
     const plain = value => typeof value === "string" ? value : JSON.stringify(value, null, 2).replaceAll("\\n", "\n");
     $("rows").innerHTML = html`${(await api("get_log", { id: current })).map(({ time, kind, seconds, ...data }) => html`<details>
-      <summary>${KINDS[kind]} ${data.name ?? data.rule ?? data.command ?? data.model} <small>${data.usage ? `${data.usage.prompt_tokens} + ${data.usage.completion_tokens} tokens, ` : ""}
+      <summary>${data.agent ? html`<b>${data.agent}</b> ` : ""}${KINDS[kind]} ${data.name ?? data.rule ?? data.command ?? data.model} <small>${data.usage ? `${data.usage.prompt_tokens} + ${data.usage.completion_tokens} tokens, ` : ""}
         ${t(`${seconds} s, at ${time.slice(11)}`)}</small></summary><pre>${Object.entries(data).map(([key, value]) => `${key}: ${plain(value)}`).join("\n\n")}</pre></details>`)}`;
     $("trace").showModal();
   },

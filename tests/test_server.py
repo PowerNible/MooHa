@@ -21,6 +21,7 @@ def call(model):
         code, text = fetch(f"/api/{action}", json.dumps(given).encode(), **{"Content-Type": "application/json"})
         assert code == status
         return [json.loads(line) for line in text.splitlines()] if action == "answer" else json.loads(text)
+    server.asked.clear()  # chats that were made in the same second have the same name
     with server.open_server() as web:
         threading.Thread(target=web.serve_forever, args=[0.01], daemon=True).start()
         call.url, call.fetch = f"http://127.0.0.1:{web.server_address[1]}", fetch
@@ -107,6 +108,22 @@ def test_stop_keeps_what_was_written(call, model, tmp_path, answer, wait, saved,
     while id in core.running and time.monotonic() < deadline:
         time.sleep(0.01)
     assert id not in core.running and [entry["text"] for entry in call("get_chat", id=id)] == saved
+
+def test_the_window_gets_what_a_team_does(call, model):
+    model.answers[:] = [[use("suggest_subagent", name="Tester", reason="Why", role="You test.")], [use("delegate", agent="Tester", task="Test it")], ["Fine."], ["Done."]]
+    agent_id = call("save_agent", **SETTINGS, server=model.url)
+    id, events = call("send", text="question")["id"], []
+    answer = threading.Thread(target=lambda: events.extend(call("answer", id=id, agent_id=agent_id, team=[])))
+    answer.start()
+    while id not in server.asked:
+        time.sleep(0.01)
+    call("decide", id=id, choice="yes")
+    answer.join(5)
+    task = {"author": "agent-tester", "name": "Tester", "text": "", "steps": [], "task": "Test it", "done": False}
+    assert events[:-1] == [{"ask": "create Tester", "detail": "Why\nYou test."}, {"step": "Added Tester as a subagent", "added": "agent-tester"},
+                           {"step": task}, {"text": "Fine."}, {"done": True}, {"text": "Done."}]
+    assert call("get_chat", id=id)[1] == events[-1]["entry"] and events[-1]["entry"]["steps"][1] == task | {"text": "Fine.", "done": True}
+    assert [agent["id"] for agent in call("get_all")["agents"]] == ["agent-tester", agent_id]
 
 def test_errors_are_shown(call, model):
     model.answers[:] = [["1", {"error": "down"}]]

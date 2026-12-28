@@ -14,7 +14,7 @@ class BrokenCall(Problem):
 def explain(reason: str, model: str) -> Problem:
     """Turn the server's error message into something that can be acted on."""
     if "support tools" in reason:
-        return Problem(f"{model} cannot use tools. Choose another model, or remove the agent's folder and turn off its access to the web.")
+        return Problem(f"{model} cannot use tools. Choose another model, or let the agent work without a folder, the web and subagents.")
     if model and reason.startswith("404"):
         return Problem(f"The model does not exist. Run: ollama pull {model}")
     return (BrokenCall if re.search(r"pars\w* tool call", reason) else Problem)(f"Error from the model server: {reason[:500]}")
