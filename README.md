@@ -1,7 +1,9 @@
 # MooHa
 Run AI agents on your own computer. Give each agent a role and a model, and let several of them answer one after another in the same chat.
 
-![MooHa start screen](docs/screenshot.png)
+![A coder fixes an error after asking for permission, and a critic comments on the solution](https://raw.githubusercontent.com/PowerNible/MooHa/main/docs/demo.gif)
+*Real replies from `qwen3.5:4b` on a computer without a graphics card. The waiting is played faster.*
+
 - **Local models** through [Ollama](https://ollama.com/download), so your chats stay on your computer.
 - **Several agents in one chat.** They answer in the order you pick them, and each one sees what the others wrote.
 - **Agents that work in a folder you choose.** They read and search code, text, PDF, Word, PowerPoint and OpenDocument files. If you allow it, they edit code and run commands in a sandbox.
