@@ -115,9 +115,12 @@ def make_plan(bench, steps):
 @tool("Finished a step: {result}", result=text("What was done, and how you know that it works"))
 def finish_step(bench, result):
     """Tick off the next step in the plan. Only do this when the step is really done."""
-    plan = bench.recall("plan.md")
-    require("- [ ] " in plan, "The plan has no steps left.")
-    return bench.note("plan.md", plan.replace("- [ ] ", "- [x] ", 1), "w")
+    plan, truth = bench.recall("plan.md"), ""
+    if bench.agent.folder and not bench.written and not bench.can("can_change"):  # models may claim that they have changed files even when they cannot
+        truth = "No files have been changed, because you can only read them." + " If they have to be changed, use delegate to give that to an agent that can." * ("delegate" in bench.tools)
+    require("- [ ] " in plan or truth, "The plan has no steps left.")
+    require("- [ ] " in plan, truth)
+    return bench.note("plan.md", plan.replace("- [ ] ", "- [x] ", 1), "w") + f"\n[{truth}]" * bool(truth)
 
 @tool("Noted: {note}", note=text("A short note"))
 def remember(bench, note):

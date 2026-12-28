@@ -1,4 +1,4 @@
-import json, threading
+import copy, json, threading
 from socketserver import StreamRequestHandler, ThreadingTCPServer
 from types import SimpleNamespace
 
@@ -47,14 +47,20 @@ def model(tmp_path, monkeypatch):
 @pytest.fixture
 def ask(model):
     """Let an agent answer a question, or the next one in a chat. Returns what the model saw, and the reply is in ask."""
-    def ask(text, *answers, id=None, agent="a", choice="no", **settings):
-        agent_file = core.HOME / f"agents/{agent}.toml"
-        core.store_agent(agent_file, core.Agent(**core.BLANK | {"name": agent.upper(), "model": "m", "system_prompt": "Hi", "server": model.url, "tools": list(TOOLS) if "folder" in settings else []} | settings))
-        model.answers[:], model.seen[:], ask.events = answers, [], []
+    def save(agent, **settings):
+        tools = list(TOOLS) if "folder" in settings else []
+        core.store_agent(core.HOME / f"agents/{agent}.toml", core.Agent(**core.BLANK | {"name": agent.upper(), "model": "m", "system_prompt": "Hi", "server": model.url, "tools": tools} | settings))
+    def ask(text, *answers, id=None, agent="a", choice="no", team=None, **settings):
+        def confirm(rule, detail):
+            ask.asked.append((rule, detail))
+            return choice(rule) if callable(choice) else choice
+        save(agent, **settings)
+        model.answers[:], model.seen[:], ask.events, ask.asked = answers, [], [], []
         ask.id = core.send(text, id)["id"] if text else id
-        ask.entry = core.answer(ask.id, agent, ask.events.append, lambda rule, detail: choice)
+        ask.entry = core.answer(ask.id, agent, lambda event: ask.events.append(copy.deepcopy(event)), confirm, team)
         assert not model.answers
         return model.seen
+    ask.save = save
     return ask
 
 @pytest.fixture(autouse=True)

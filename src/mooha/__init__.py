@@ -1,4 +1,4 @@
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 class Problem(Exception):
     """An error written so that whoever gets it, a model or the user, can do something about it."""

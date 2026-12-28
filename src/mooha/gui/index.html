@@ -4,7 +4,9 @@
 <title>MooHa</title><link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css"><script src="/app.js" type="module"></script>
 <aside>
   <h1><img src="/icon.svg" alt="" width="30" height="30">MooHa</h1>
-  <h2>Agents</h2><ul id="agents"></ul>
+  <h2>Agents</h2>
+  <label>Main agent leads <input id="team" type="checkbox" role="switch"></label>
+  <ul id="agents"></ul>
   <button id="new" data-do="settings">+ New agent</button>
   <h2>Chats</h2><ul id="chats" aria-label="Chats"></ul>
   <label>Language <select id="language"><option value="en">English</option><option value="sv">Svenska</option></select></label>
@@ -19,7 +21,7 @@
     <button id="send" aria-label="Send"><svg viewBox="0 0 20 20"><path d="M10 16V4.5M5 9.5l5-5 5 5"/></svg></button>
     <button id="stop" type="button" data-do="stop" title="Stop the reply"><svg viewBox="0 0 20 20"><path d="M7 7h6v6H7z"/></svg></button>
   </form>
-  <p class="start caption">Choose several agents on the left if you want them to reply one after another.</p>
+  <p id="hint" class="start caption"></p>
 </section>
 <dialog id="dialog" aria-labelledby="title"><form id="settings" autocomplete="off" spellcheck="false">
   <header><button class="plain" type="button" data-do="cancel">Cancel</button><h2 id="title"></h2><button id="save" class="plain">Save</button></header>

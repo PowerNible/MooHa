@@ -6,6 +6,7 @@ Run AI agents on your own computer. Give each agent a role and a model, and let 
 
 - **Local models** through [Ollama](https://ollama.com/download), so your chats stay on your computer.
 - **Several agents in one chat.** They answer in the order you pick them, and each one sees what the others wrote.
+- **A main agent that leads the others.** Flip a switch, and one agent splits up the work, gives tasks to its subagents and tells you the result. It can suggest new subagents, and you decide.
 - **Agents that work in a folder you choose.** They read and search code, text, PDF, Word, PowerPoint and OpenDocument files. If you allow it, they edit code and run commands in a sandbox.
 - **At home in your code editor.** Use your agents in Zed, JetBrains, Neovim or VS Code. They see type errors right after each change and look up where a name is defined and used.
 - **Agents that use the web.** Turn it on for an agent, and it can search for recent facts and read pages. It asks before it visits a site you have not allowed.
@@ -16,7 +17,7 @@ Run AI agents on your own computer. Give each agent a role and a model, and let 
 - **In English or Swedish.** Choose the language of the window at the bottom of the sidebar.
 
 ## Getting started
-1. Install [Ollama](https://ollama.com/download) and get a model. The starter agent uses `ollama pull qwen3.5:9b` (7.6 GB). On a smaller machine, pull a smaller model and select it in the agent's settings.
+1. Install [Ollama](https://ollama.com/download) and get a model. The starter agent uses `ollama pull qwen3.5:9b` (6.6 GB). On a smaller machine, pull a smaller model and select it in the agent's settings.
 2. Download MooHa and start it. You need nothing else.
    - **Windows:** [the installer](https://github.com/PowerNible/MooHa/releases/latest/download/MooHa-windows-amd64-setup.exe), or [a zip file](https://github.com/PowerNible/MooHa/releases/latest/download/MooHa-windows-amd64.zip) that runs without being installed.
    - **macOS** with Apple silicon: [the app](https://github.com/PowerNible/MooHa/releases/latest/download/MooHa-macos-arm64.zip).
@@ -24,9 +25,9 @@ Run AI agents on your own computer. Give each agent a role and a model, and let 
 3. If agents should run commands, install [Docker](https://docs.docker.com/get-started/get-docker/). MooHa asks before it builds the sandbox the first time, which takes a few minutes and about 2 GB.
 
 - **The programs are not signed,** so Windows and macOS warn the first time you open them. All versions are under [Releases](https://github.com/PowerNible/MooHa/releases).
-- **With [uv](https://docs.astral.sh/uv/getting-started/installation/)** instead, which also gets Python if you need it. MooHa then opens in your browser and runs until you press Ctrl+C in the terminal. Run the first line again to update.
+- **With [uv](https://docs.astral.sh/uv/getting-started/installation/)** instead, which also gets Python if you need it. MooHa then opens in your browser and runs until you press Ctrl+C in the terminal. Update it with `uv tool upgrade mooha`.
 ```
-uv tool install --force https://github.com/PowerNible/MooHa/archive/refs/heads/main.zip
+uv tool install mooha
 mooha
 ```
 - **To update** a program, download it again. Agents and chats are kept in `%APPDATA%\MooHa` on Windows and `~/.local/share/MooHa` on other systems, or in the folder `MOOHA_HOME` points to.
@@ -50,6 +51,18 @@ Click **New agent** to add one, or **⋯** to change one. Each agent is a `.toml
 - **Plans and notes:** agents write a plan for larger tasks, tick off one step at a time and are reminded if they stop too early. The plan, their notes and long results are saved with the chat, so they can continue after a restart.
 - **Finding out what went wrong:** click **Log** to see what the model was sent, what it answered, what each tool did and how long it took.
 
+### Main agent and subagents
+Turn on **Main agent leads** above the list of agents. The first agent you pick is then the main agent (★), and the others you pick are its subagents. Click ☆ to let another one lead.
+
+![A planner has let a coder fix an error, and tells the user what was done](https://raw.githubusercontent.com/PowerNible/MooHa/main/docs/main-agent.png)
+
+- **Tasks:** the main agent can do things itself, or give tasks to its subagents, one at a time. Each task is a card in its reply. Click a card to see what the subagent did and answered.
+- **What subagents know:** only their task, not the chat. That leaves more room in the memory of a small model. A subagent cannot give tasks to others.
+- **What subagents may do:** what their own settings say. If only one of them can change files, only that one does. You see who is asking, and **Always allow** only counts for that agent.
+- **Suggestions:** if someone is missing, the main agent can suggest one of your other agents, or a new one that it writes a role for. You see the task, and nobody is added unless you say yes. A new agent gets the same model and folder as the main agent, but can only read until you change its settings.
+- **When to use it:** for larger jobs with different parts. It takes longer than asking one agent, because every task takes several calls to the model. It is fastest when all of them use the same model, because then Ollama does not have to switch. The switch is only in the window, not in the terminal or your code editor.
+
+### Advanced settings
 Under **Advanced** in the agent's settings:
 | Setting | What it does |
 |---|---|

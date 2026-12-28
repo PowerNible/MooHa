@@ -83,8 +83,9 @@ class Request(StreamRequestHandler):  # http.server would take longer to load th
         # no-cache makes changes visible when the page is reloaded.
         self.write(f"HTTP/1.0 {status}\r\nContent-Type: {kind}\r\nCache-Control: no-cache\r\n\r\n".encode() + content)
 
-    def answer(self, id: str, agent_id: str) -> None:
-        """Let an agent reply. Writes one JSON line per event: "text", "step" and "ask", and finally "entry" or "error"."""
+    def answer(self, id: str, agent_id: str, team: list[str] | None = None) -> None:
+        """Let an agent reply, and lead a team if there is one. Writes one JSON line per event: "text", "step" and "ask", and finally "entry" or "error".
+        A step that is a task for a subagent is followed by the events of the subagent, and then "done"."""
         def emit(event):
             self.write(json.dumps(event).encode() + b"\n")
         def confirm(rule, detail):
@@ -100,7 +101,7 @@ class Request(StreamRequestHandler):  # http.server would take longer to load th
         self.respond(b"", "application/x-ndjson")
         Thread(target=watch, daemon=True).start()
         try:
-            last["entry"] = core.answer(id, agent_id, emit, confirm)
+            last["entry"] = core.answer(id, agent_id, emit, confirm, team)
         except Exception as error:
             last["error"] = explain(error)
         emit(last)

@@ -28,6 +28,16 @@ def test_steps_are_limited(ask, tmp_path):
     seen = ask("question", [READ], [READ], ["Done."], folder=str(tmp_path), max_steps=3)
     assert [bool(question.tools) for question in seen] == [True, True, False] and ask.entry["steps"][-1] == "Reached the limit of 3 steps"
 
+def test_circles_are_broken(ask, tmp_path):
+    for name in "abc":
+        (tmp_path / name).write_text(name * 200)
+    a, b, c = ([use("read_file", path=name)] for name in "abc")
+    for calls in ([c, a, a, a, a], [b, a, c, a, c, a, c, a]):
+        seen = ask("question", *calls, ["I know enough."], folder=str(tmp_path))
+        assert seen[-2].tools and not seen[-1].tools and ask.entry["text"] == "I know enough." and ask.entry["steps"][-1] == "Went around in circles and had to answer"
+    ask("question", *[a, b, c] * 5, ["Done."], folder=str(tmp_path))  # this may be needed when memory is short
+    assert len(ask.entry["steps"]) == 15
+
 def test_work_is_kept_when_the_server_fails(ask, tmp_path):
     ask("question", ["I will look.", use("list_files")], (500, "out of memory"), folder=str(tmp_path))
     assert ask.entry["text"] == "I will look.\n\nError from the model server: 500 out of memory" == "".join(event.get("text", "") for event in ask.events)

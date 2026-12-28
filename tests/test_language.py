@@ -32,7 +32,8 @@ def test_everything_is_translated():
     swedish = json.loads((source / "gui/sv.json").read_text(encoding="utf-8"))
     # These are put together in ways that the search above does not see.
     others = {"Could not use {}: {}", "Could not start {}: {}", "The check could not run: {}", "The check found errors", "The check passed", "Search for {}",
-              "Error from the model server: {}", "Something is wrong with the request.", "{} has stopped. Check that it is installed {}.", "in the sandbox {}", "on the computer", "the folder"}
+              "Error from the model server: {}", "Something is wrong with the request.", "{} has stopped. Check that it is installed {}.", "in the sandbox {}", "on the computer", "the folder",
+              "No files have been changed, because you can only read them.", "No files have been changed, because you can only read them. If they have to be changed, use delegate to give that to an agent that can."}
     code = {"run python -m pytest*\nwrite src/*\nfetch docs.python.org", "uvx mcp-server-time"}
     wanted = shown_texts() - code | others
     assert wanted == swedish.keys(), (wanted - swedish.keys(), swedish.keys() - wanted)

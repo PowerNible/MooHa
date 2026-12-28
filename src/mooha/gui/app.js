@@ -43,18 +43,23 @@ const items = list => list.trim().split(/\n+/).map(item => html`<li>${inline(ite
 const block = ([, kind, code, heading, numbered, list, paragraph]) => paragraph ? html`<p>${inline(paragraph.trimEnd())}</p>`
   : heading ? html`<h3>${inline(heading)}</h3>` : numbered ? html`<ol start="${parseInt(numbered)}">${items(numbered)}</ol>` : list ? html`<ul>${items(list)}</ul>`
   : html`<div class="code"><div>${kind.trim() || t("code")}<button class="plain" data-do="copy">${t("Copy")}</button></div><pre><code>${code.trimEnd()}</code></pre></div>`;
-// Returns a function that writes more text in a node. Only the last block can still change, so long replies are as fast as short ones.
+// Returns a function that writes more text in a node. Only the end can still change, so long replies are as fast as short ones.
 function writer(node) {
-  let rest = "";
+  let rest = "", open = 0;  // the text and the number of the blocks that can still change
   return more => {
     const blocks = [...(rest += more).matchAll(BLOCKS)];
-    if (blocks.length) node.lastElementChild?.remove();
+    if (!blocks.length) return;
+    for (; open; open--) node.lastElementChild.remove();
     node.insertAdjacentHTML("beforeend", blocks.map(block).join(""));
-    rest = rest.slice(blocks.at(-1)?.index);
+    open = blocks.length > 1 && /^\s*([-*+]|\d+[.)]?)\s*$/.test(blocks.at(-1)[0]) ? 2 : 1;  // a lone dash may be the next item in the list before it
+    rest = rest.slice(blocks.at(-open).index);
   };
 }
-const article = (name, steps, body) => html`<article><div class="name">${name}</div><ul class="steps">${steps.map(step => html`<li>${t(step)}</li>`)}</ul>
-  <div class="body">${[...body.matchAll(BLOCKS)].map(block)}</div></article>`;
+const content = (steps, body) => html`<ul class="steps">${steps.map(step => step.steps ? task(step) : html`<li>${t(step)}</li>`)}</ul>
+  <div class="body">${[...body.matchAll(BLOCKS)].map(block)}</div>`;
+const article = (name, steps, body) => html`<article><div class="name">${name}</div>${content(steps, body)}</article>`;
+// What a subagent was asked to do, and what it did. It is a step in the main agent's reply.
+const task = ({ name, task, steps, text, done }) => html`<li><details class="task ${done ? "done" : ""}"><summary><b>${name}</b><span>${task}</span></summary>${content(steps, text)}</details></li>`;
 const entry = ({ author, name, steps, text }) => author === "user" ? html`<div class="user"><div>${text}</div></div>` : article(name, steps, text === "(Interrupted)" ? t("(Interrupted)") : text.trim() || t("(empty reply)"));
 function scrollTo(node) {  // as far down as possible, but with the top visible
   log.scrollTop = node.offsetTop;
@@ -70,11 +75,18 @@ const showError = (error, again) => show(html`<p class="error">${t(error.message
 function update() {
   const focused = document.activeElement?.id;
   document.body.classList.toggle("running", document.querySelector("aside").inert = $("reset").disabled = running);
-  $("order").textContent = order.map(id => byId(id)?.name).join(" → ") || t("Choose an agent on the left");
+  const names = order.map(id => byId(id)?.name), [main, ...others] = names, team = $("team").checked;
+  $("order").textContent = !main ? t("Choose an agent on the left") : !team ? names.join(" → ")
+    : others.length ? t(`${main} leads ${others.join(", ")}`) : t(`${main} leads and can suggest subagents`);
+  $("hint").textContent = team ? t("The main agent gives the subagents tasks and puts the results together. Press ☆ to choose another main agent.")
+    : t("Choose several agents on the left if you want them to reply one after another.");
   $("send").disabled = !order.length;
   $("show-log").hidden = !current;
-  $("agents").innerHTML = html`${agents.map(({ id, name, model }) => html`<li><button id="pick-${id}" class="pick" role="checkbox" data-do="pick" data-id="${id}"
-    aria-checked="${order.includes(id)}"><span class="mark">${order.indexOf(id) + 1 || ""}</span><span class="who">${name}<br><small>${model}</small></span></button>
+  const place = id => order.indexOf(id) + 1, listed = team ? [...order.map(byId).filter(Boolean), ...agents.filter(({ id }) => !place(id))] : agents;  // the team comes first
+  $("agents").innerHTML = html`${listed.map(({ id, name, model }) => html`<li class="${team && place(id) ? place(id) > 1 ? "sub" : "lead" : ""}">
+    <button id="pick-${id}" class="pick" role="checkbox" data-do="pick" data-id="${id}" aria-checked="${place(id) > 0}"><span class="mark">${!place(id) ? "" : !team ? place(id) : place(id) > 1 ? "✓" : "★"}</span>
+    <span class="who">${name}<br><small>${!team || !place(id) ? model : place(id) > 1 ? t("Subagent") : t("Main agent")}</small></span></button>
+    ${team && place(id) > 1 ? html`<button class="edit" data-do="lead" data-id="${id}" title="${t("Make main agent")}" aria-label="${t("Make main agent")}">☆</button>` : ""}
     <button class="edit" data-do="settings" data-id="${id}" aria-label="${t(`Settings for ${name}`)}">⋯</button></li>`)}`;
   document.querySelector("[aria-current]")?.removeAttribute("aria-current");
   $(`open-${current}`)?.setAttribute("aria-current", true);
@@ -106,30 +118,49 @@ function setRunning(on) {
   update();
 }
 // Fetches a reply and shows it as it is written. Each line from the server is an event.
-async function reply(id) {
-  const node = show(article(byId(id)?.name ?? "Agent", [], "")), write = writer(node.querySelector(".body")), began = Date.now();
+async function reply(id, team) {
+  const { name = "Agent", folder } = byId(id) ?? {}, node = show(article(name, [], "")), main = writer(node.querySelector(".body")), began = Date.now();
+  let place = node, worker = name, write = main, fresh = "";  // the place is the reply, or the task that a subagent is working on
   node.ariaBusy = true;  // screen readers wait until everything is done
   node.insertAdjacentHTML("beforeend", html`<p class="waiting">${t("Writing")}</p>`);
   const waiting = node.lastElementChild, clock = setInterval(() => { waiting.textContent = t(`Writing, ${Math.round((Date.now() - began) / 1000)} s`); }, 1000);
+  const flush = () => { if (fresh) write(fresh); fresh = ""; };
   let scrolled = scrollTo(node), last = {}, rest = "";
   try {
-    const response = await request("answer", { id: current, agent_id: id }), reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    const response = await request("answer", { id: current, agent_id: id, team }), reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     if (stopping) api("stop", { id: current });  // the button may have been pressed before the server had started
     for (let part; !(part = await reader.read().catch(() => ({ done: true }))).done;) {
       const lines = (rest + part.value).split("\n"), follow = Math.abs(log.scrollTop - scrolled) < 3;  // never if the user has scrolled
       rest = lines.pop();
       const events = lines.map(JSON.parse);
       for (last of events) {
-        if (last.step) node.querySelector(".steps").insertAdjacentHTML("beforeend", html`<li>${t(last.step)}</li>`);
-        if (last.ask) waiting.insertAdjacentHTML("beforebegin", question(last));
-        node.querySelector(".ask")?.scrollIntoView({ block: "nearest" });
+        if (last.step?.steps) {  // what follows is the work of a subagent, until it is done
+          flush();
+          node.querySelector(".steps").insertAdjacentHTML("beforeend", task(last.step));
+          [place, worker] = [node.querySelector(".steps").lastElementChild.firstElementChild, last.step.name];
+          write = writer(place.querySelector(".body"));
+          place.open = place.ariaBusy = true;
+        } else if (last.step) place.querySelector(".steps").insertAdjacentHTML("beforeend", html`<li>${t(last.step)}</li>`);
+        if ("done" in last) {
+          flush();
+          place.open = place.ariaBusy = false;
+          place.classList.toggle("done", last.done);
+          [place, worker, write] = [node, name, main];
+        }
+        if (last.ask) waiting.insertAdjacentHTML("beforebegin", /^(add|create) /.test(last.ask) ? suggestion(last, name, folder) : question(last, team && worker));
+        if (last.added) {
+          order.push(last.added);
+          await load();
+        }
+        fresh += last.text ?? "";
         waiting.hidden = Boolean(last.text);  // after a step the model keeps thinking
       }
-      write(events.map(event => event.text ?? "").join(""));
+      flush();
       if (follow) scrolled = scrollTo(node);  // until the reply fills the window
+      node.querySelector(".ask")?.scrollIntoView({ block: "nearest" });  // the user has to see it, even below a long reply
     }
     if (!last.entry && !stopping) throw Error(last.error ?? t("The reply was interrupted."));
-    if (last.entry && !last.entry.text.trim()) write(t("(empty reply)"));
+    if (last.entry && !last.entry.text.trim()) main(t("(empty reply)"));
   } finally {
     clearInterval(clock);
     node.querySelectorAll(".waiting, .ask").forEach(extra => extra.remove());
@@ -138,13 +169,21 @@ async function reply(id) {
   }
 }
 // A question from the agent about whether it may do something. Changes to files are shown line by line.
-const question = ({ ask, detail }) => html`<div class="ask" role="alert"><p>${t("May the agent do this?")} <code>${ask}</code></p>
+const choices = given => Object.entries(given).map(([choice, label]) => html`<button class="plain" data-do="decide" data-id="${choice}">${label}</button>`);
+const question = ({ ask, detail }, name) => html`<div class="ask" role="alert"><p>${name ? t(`May ${name} do this?`) : t("May the agent do this?")} <code>${ask}</code></p>
   <pre>${(ask.startsWith("fetch ") ? t(detail) : detail).split("\n").map(line => html`<div class="${ask.startsWith("write ") ? { "+": "added", "-": "removed" }[line[0]] : ""}">${line || " "}</div>`)}</pre>
-  ${Object.entries({ yes: t("Allow"), always: t("Always allow"), no: t("Deny") }).map(([choice, label]) => html`<button class="plain" data-do="decide" data-id="${choice}">${label}</button>`)}</div>`;
+  ${choices({ yes: t("Allow"), always: t("Always allow"), no: t("Deny") })}</div>`;
+// The main agent wants to give a task to someone who is not in the team, or to a new agent with a role that it has written.
+function suggestion({ ask, detail }, name, folder) {
+  const who = ask.replace(/^\S+ /, ""), [task, role] = detail.split(/\n([^]*)/);
+  return html`<div class="ask" role="alert"><p>${role ? t(`${name} suggests a new subagent, ${who}`) : t(`${name} suggests ${who} as a subagent`)}</p><blockquote>${t("Task")}: ${task}</blockquote>
+    ${role ? html`<blockquote>${t("Role")}: ${role}</blockquote><p class="caption">${folder ? t(`It gets the same model and folder as ${name}, but can only read until you change its settings.`)
+    : t(`It gets the same model as ${name}, but no folder until you choose one in its settings.`)}</p>` : ""}${choices({ yes: role ? t("Create") : t("Add"), no: t("No thanks") })}</div>`;
+}
 async function run() {  // the agents reply one at a time, so that the next one sees the reply before it
   setRunning(true);
   try {
-    for (; queue.length && !stopping; queue.shift()) await reply(queue[0]);
+    for (; queue.length && !stopping; queue.shift()) await reply(...queue[0]);
   } catch (error) { showError(error, true); }
   setRunning(false);
   text.focus();
@@ -182,6 +221,7 @@ async function listModels() {
 const KINDS = { model: t("Model"), tool: t("Tool"), check: t("Check"), summary: t("Summary"), approval: t("Approval") };
 const ACTIONS = {  // what the buttons with data-do do. They get the button and its data-id.
   pick: (_, id) => setOrder(order.includes(id) ? order.filter(other => other !== id) : [...order, id]),
+  lead: (_, id) => setOrder([id, ...order.filter(other => other !== id)]),
   open: async (_, id) => { const entries = await api("get_chat", { id }); if (!running) setCurrent(id, entries); },  // a message may have been sent meanwhile
   reset: () => setCurrent(null, []),
   async remove(_, id) {
@@ -200,7 +240,7 @@ const ACTIONS = {  // what the buttons with data-do do. They get the button and 
   async log() {  // what the model got and answered, what the tools did and how long everything took
     const plain = value => typeof value === "string" ? value : JSON.stringify(value, null, 2).replaceAll("\\n", "\n");
     $("rows").innerHTML = html`${(await api("get_log", { id: current })).map(({ time, kind, seconds, ...data }) => html`<details>
-      <summary>${KINDS[kind]} ${data.name ?? data.rule ?? data.command ?? data.model} <small>${data.usage ? `${data.usage.prompt_tokens} + ${data.usage.completion_tokens} tokens, ` : ""}
+      <summary>${data.agent ? html`<b>${data.agent}</b> ` : ""}${KINDS[kind]} ${data.name ?? data.rule ?? data.command ?? data.model} <small>${data.usage ? `${data.usage.prompt_tokens} + ${data.usage.completion_tokens} tokens, ` : ""}
         ${t(`${seconds} s, at ${time.slice(11)}`)}</small></summary><pre>${Object.entries(data).map(([key, value]) => `${key}: ${plain(value)}`).join("\n\n")}</pre></details>`)}`;
     $("trace").showModal();
   },
@@ -234,7 +274,7 @@ $("form").onsubmit = async event => {
     setCurrent(sent.id);
     show(entry(sent.entry));
     text.value = "";
-    queue = [...order];
+    queue = $("team").checked ? [[order[0], order.slice(1)]] : order.map(id => [id]);  // the main agent replies alone, and calls the others itself
     load().catch(showError);
     run();
   } catch (error) {
@@ -262,6 +302,8 @@ if (language !== "en") {  // the page itself is in English too
   while (texts.nextNode()) texts.currentNode.data = texts.currentNode.data.replace(/\S[^]*\S/, found => t(found));
   for (const name of ["placeholder", "title", "aria-label"]) document.querySelectorAll(`[${name}]`).forEach(node => node.setAttribute(name, t(node.getAttribute(name))));
 }
+$("team").checked = memory["mooha-team"] === "on";
+$("team").onchange = () => { memory["mooha-team"] = $("team").checked ? "on" : "off"; update(); };
 $("language").value = language;
 $("language").onchange = () => { memory["mooha-language"] = $("language").value; location.reload(); };
 const last = location.hash.slice(1);
