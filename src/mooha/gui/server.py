@@ -61,9 +61,9 @@ class Request(StreamRequestHandler):  # http.server would take longer to load th
                 self.respond(json.dumps(explain(error)).encode(), status="400 Bad Request")
 
     def serve(self) -> None:
-        method, path, _ = self.rfile.readline().decode().split()
+        method, path, _ = self.rfile.readline().decode("latin-1").split()
         headers = {}
-        while line := self.rfile.readline().decode().strip():
+        while line := self.rfile.readline().decode("latin-1").strip():
             name, _, value = line.partition(":")
             headers[name.lower()] = value.strip()
         body = self.rfile.read(int(headers.get("content-length", 0)))
