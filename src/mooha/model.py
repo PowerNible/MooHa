@@ -24,10 +24,19 @@ def ask_server(server: str, path: str, stoppable=nullcontext, body: dict | None 
     from http.client import HTTPConnection, HTTPException, HTTPSConnection  # these take time to load, so they wait until they are needed
     from ipaddress import ip_address
     url, key, connection = urlsplit(server), os.environ.get("MOOHA_API_KEY"), None
+    def reach(place, *more):
+        for address in found:  # not the name, because it could lead somewhere else the next time it is looked up
+            try:
+                return socket.create_connection((str(address), place[1]), *more)
+            except OSError:
+                if address == found[-1]:
+                    raise
     try:
-        found = [ip_address(address[4][0]) for address in socket.getaddrinfo(url.hostname, None)]
+        # IPv4 comes first, because Windows needs two seconds to find out that nothing answers on the other address of localhost.
+        found = sorted({ip_address(address[4][0]) for address in socket.getaddrinfo(url.hostname, None)}, key=lambda address: address.version)
         require(not any(address.is_global for address in found), f"{server} is on the internet. MooHa only uses models on this computer or the local network.")
         connection = (HTTPSConnection if url.scheme == "https" else HTTPConnection)(url.netloc, timeout=10)
+        connection._create_connection = reach
         connection.connect()
         connection.sock.settimeout(600 if body else 10)
         with stoppable(lambda sock=connection.sock: sock.shutdown(socket.SHUT_RDWR)):

@@ -24,7 +24,7 @@ def call(model):
         return [json.loads(line) for line in text.splitlines()] if action == "answer" else json.loads(text)
     with server.open_server() as web:
         threading.Thread(target=web.serve_forever, args=[0.01], daemon=True).start()
-        call.url, call.fetch = f"http://localhost:{web.server_address[1]}", fetch
+        call.url, call.fetch = f"http://127.0.0.1:{web.server_address[1]}", fetch
         yield call
         web.shutdown()
 
@@ -116,7 +116,8 @@ def test_errors_are_shown(call, model):
 def test_other_sites_are_kept_out(call):
     body, kind = json.dumps({"text": "hi"}).encode(), {"Content-Type": "application/json"}
     assert call.fetch("/api/send", body, **{"Content-Type": "text/plain"})[0] == 400
-    assert call.fetch("/api/send", body, **kind, Host="evil.com:8765")[0] == 400
+    assert [call.fetch("/api/list_models", b"{}", **kind, Host=host)[1] for host in ("evil.com:8765", "localhost.evil.com:1")] == [b'"Open MooHa through localhost."'] * 2
+    assert call.fetch("/", Host="localhost:1")[0] == 200
     assert call.fetch("/server.py")[0] == call.fetch("/../core.py")[0] == 400
     assert b"<title>MooHa" in call.fetch("/")[1] and call.fetch("/app.js")[0] == 200
     assert call("get_all")["chats"] == []
