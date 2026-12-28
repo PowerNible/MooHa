@@ -56,6 +56,7 @@ class Bench:
         self.hidden, self.refused, self.changed, self.failure, self.waited = set(), [], False, "", 0.0
         self.done, self.repeated = [], 0  # the calls so far, and how many of the last few that gave the same as the latest one
         self.written: set[str] = set()  # the files that have really been changed, whatever the model says
+        self.before: dict[Path, tuple[str, bytes | None]] = {}  # their names and what was in them before the reply, or None if they are new
         self.stopped, self.interrupt = False, lambda: None
 
     def can(self, need: str) -> bool:
@@ -135,7 +136,8 @@ class Bench:
         from difflib import unified_diff  # takes time to load, so it waits until it is needed
         file = self.resolve(path)
         require(file.suffix.lower() not in KINDS, "Documents can only be read. Write a text file instead, for example with .md at the end.")
-        before = load(file) if file.exists() else b""
+        existed = file.exists()
+        before = load(file) if existed else b""
         old, encoding = decode(before)
         new, own = change(old), file.is_relative_to(self.state)
         require(new != old, "The file is already like that.")
@@ -144,6 +146,7 @@ class Bench:
             require(".git" not in map(str.lower, name.parts), "Nothing in .git may be changed.")
             self.ask(f"write {name.as_posix()}", "\n".join([*unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=2)][2:]))
             require(before == (load(file) if file.exists() else b""), "Someone else changed the file in the meantime. Read it again.")
+            self.before.setdefault(file, (name.as_posix(), before if existed else None))
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_bytes(data)
         if not own:

@@ -7,7 +7,7 @@ from threading import RLock
 from time import monotonic, strftime
 from types import SimpleNamespace as Agent  # a role tied to a model
 
-from mooha import Problem, Stopped, require
+from mooha import Problem, Stopped, require, undo
 from mooha.bench import NOTES, Bench, tools_for
 from mooha.model import OLLAMA, think
 from mooha.sandbox import OWN_IMAGE
@@ -39,6 +39,7 @@ HELPING = """\n\nYou are a subagent. The main agent, {}, has given you this task
 task as well as you can. Then say briefly what you did, what you found and what is left."""
 SUMMARIZE = """Summarize the chat so that the work can continue without the rest of it. Include what the user wants, what has been decided, \
 what has been done, important file names and facts, and what the next step is. Be most thorough with the latest part. Reply with the summary only."""
+UNDONE = "[I have undone the changes to {}. Those files are as they were before that reply.]"
 changing = RLock()  # held while files are read and changed, so that two changes never collide
 running: dict[str, Bench] = {}  # the replies being written right now, by the id of the chat
 
@@ -111,9 +112,34 @@ def load_chat(id: str) -> list[dict]:
     except (ValueError, KeyError, TypeError):
         raise Problem("The chat cannot be read.")
 
+def store_chat(path: Path, entries: list[dict]) -> None:
+    store(path, json.dumps({"entries": entries}, ensure_ascii=False))
+
 def add_entry(path: Path, entry: dict) -> None:
     with changing:  # read again, because it may have changed in another window
-        store(path, json.dumps({"entries": [*(load_chat(path.stem) if path.exists() else []), entry]}, ensure_ascii=False))
+        store_chat(path, [*(load_chat(path.stem) if path.exists() else []), entry])
+
+def keep_changes(path: Path, before: dict) -> dict:
+    """Save what a reply changed, next to the chat and not with the agent's notes, because the agent can write there without asking."""
+    files, kept = undo.pack(before)
+    if not files:
+        return {}
+    folder = path.with_suffix(".undo")
+    id = str(len([*folder.glob("*.json")]) + 1)
+    store(folder / f"{id}.json", kept)
+    return {"changes": {"id": id, "files": files, "undone": False}}
+
+def undo_changes(id: str, changes: str) -> dict:
+    """Undo what a reply changed in the files, or do it again if it is already undone."""
+    with changing:
+        require(id not in running, "Wait until the reply is finished.")
+        path, chat = find("chats", id), load_chat(id)
+        found = next((entry["changes"] for entry in chat if entry.get("changes", {}).get("id") == changes), None)
+        require(found, "There is nothing to undo.")
+        undo.swap((path.with_suffix(".undo") / f"{found['id']}.json").read_text(encoding="utf-8"), found["undone"])
+        found["undone"] = not found["undone"]
+        store_chat(path, chat)
+        return found
 
 def send(text: str, id: str | None = None) -> dict:
     """Add a message. Without an id a new chat is created, so that empty chats are never saved."""
@@ -134,7 +160,8 @@ def delete(kind: str, id: str) -> None:
     path.unlink()
     if kind == "chats":
         path.with_suffix(".jsonl").unlink(missing_ok=True)
-        shutil.rmtree(path.with_suffix(""), ignore_errors=True)
+        for folder in ("", ".undo"):
+            shutil.rmtree(path.with_suffix(folder), ignore_errors=True)
 
 def size(*parts) -> int:
     """Roughly how many tokens something takes. Code and most languages have about three characters per token, and English a few more."""
@@ -147,9 +174,12 @@ def messages_for(agent_id: str, chat: list[dict]) -> tuple[list[dict], bool]:
     """The chat as seen by one agent, and whether more agents take part. The agent's own replies get the role assistant.
     Everything else gets the role user, marked with who wrote it if more agents take part."""
     in_group, messages = any(entry["author"] not in (USER, agent_id) for entry in chat), []
+    def undone(entries):
+        return [{"author": USER, "name": "User", "text": UNDONE.format(", ".join(entry["changes"]["files"]))} for entry in entries if entry.get("changes", {}).get("undone")]
     # A summary covers everything before the entry that holds it.
     if start := max((n for n, entry in enumerate(chat) if entry.get("summary")), default=0):
-        chat = [{"author": USER, "name": "User", "text": chat[start]["summary"]}, *chat[start:]]
+        chat = [{"author": USER, "name": "User", "text": chat[start]["summary"]}, *undone(chat[:start]), *chat[start:]]
+    chat = [each for entry in chat for each in (entry, *undone([entry]))]  # or the model would believe that its changes are still there
     # Many models require the roles to alternate, so consecutive entries are merged.
     for own, entries in groupby(chat, lambda entry: entry["author"] == agent_id):
         texts = [f"[{entry['name']}]: {entry['text']}" if in_group and not own else entry["text"] for entry in entries]
@@ -265,6 +295,7 @@ def lead(bench: Bench, leader: str, team: list[str], show, emit, confirm) -> Non
         notes = bench.state / f"task-{len([*bench.state.glob('task-*')]) + 1}"  # of its own, so that it does not get anyone else's plan
         helper, card, show_task = employ(file, notes, emit, confirm)
         helper.log = partial(bench.log, agent=card["name"])
+        helper.before = bench.before  # all of it is undone together
         card |= {"task": task.strip(), "done": False}
         show(step=card)
         try:
@@ -349,10 +380,12 @@ def answer(id: str, agent_id: str, emit, confirm, team: list[str] | None = None,
                 raise
             show(text=f"\n\n{error}")  # what has already been done is kept together with the error
         if "stopped" in entry and not entry["text"].strip():
-            if not entry["steps"]:
+            if not entry["steps"] and not bench.before:
                 return None
             entry["text"] = "(Interrupted)"  # the steps are kept, because they may have changed something
-        add_entry(find("chats", id), entry)
+        path = find("chats", id)
+        entry |= keep_changes(path, bench.before)
+        add_entry(path, entry)
         return entry
     finally:
         del running[id]
