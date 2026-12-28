@@ -77,7 +77,7 @@ def connect(kind: type[Server], command: str, bench, image: str) -> Server:
     if key not in running or not running[key].open:
         if image:
             sandbox.run("true", bench.folder, image, bench)  # gets the image if it is missing
-        elif kind is LanguageServer:
+        else:
             bench.ask(sandbox.OUTSIDE + command, command)
         running[key] = kind(command, bench, image)
     return running[key]

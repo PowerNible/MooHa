@@ -1,6 +1,7 @@
 """The window, or a page in the browser where windows are not supported, and the server behind it. Each request has its own thread."""
 import json, os
 from contextlib import suppress
+from hmac import compare_digest
 from pathlib import Path
 from queue import SimpleQueue
 from socketserver import StreamRequestHandler, ThreadingTCPServer
@@ -11,6 +12,9 @@ from mooha import Problem, Stopped, core, require
 from mooha.model import list_models
 
 PAGES = {"index.html": "text/html", "style.css": "text/css", "app.js": "text/javascript", "icon.svg": "image/svg+xml", "sv.json": "application/json"}
+# A new password each time MooHa starts. Only the address that MooHa opens has it, never a page that the server gives out. Without it, any program that
+# reaches the server, even one in the sandbox, could make an agent that runs commands on the computer, and answer its questions too.
+KEY = os.urandom(32).hex()
 asked: dict[str, SimpleQueue] = {}  # where the user's answer to a question goes, by the id of the chat
 
 # The functions that the window can call. The arguments arrive as JSON.
@@ -70,6 +74,7 @@ class Request(StreamRequestHandler):  # http.server would take longer to load th
             return self.respond((Path(__file__).parent / name).read_bytes(), kind)
         # Another website cannot send JSON here without the browser asking first.
         require(method == "POST" and headers["content-type"] == "application/json", "Send JSON.")
+        require(compare_digest(headers.get("x-mooha-key", ""), KEY), "This page is not connected to MooHa. Use the address that MooHa opened or showed when it started.")
         action, given = path.removeprefix("/api/"), json.loads(body)
         self.answer(**given) if action == "answer" else self.respond(json.dumps(ACTIONS[action](**given)).encode())
 
@@ -124,7 +129,7 @@ class Api:  # what the page can ask the window for, through window.pywebview.api
 
 def main() -> None:
     server = open_server()
-    url = f"http://127.0.0.1:{server.server_address[1]}"
+    url = f"http://127.0.0.1:{server.server_address[1]}/#key={KEY}"  # what comes after # is never sent to a server
     Thread(target=server.serve_forever, daemon=True).start()
     try:
         import webview

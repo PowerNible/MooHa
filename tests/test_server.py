@@ -18,7 +18,7 @@ def call(model):
         except HTTPError as error:
             return error.code, error.read()
     def call(action, status=200, **given):
-        code, text = fetch(f"/api/{action}", json.dumps(given).encode(), **{"Content-Type": "application/json"})
+        code, text = fetch(f"/api/{action}", json.dumps(given).encode(), **{"Content-Type": "application/json", "X-MooHa-Key": server.KEY})
         assert code == status
         return [json.loads(line) for line in text.splitlines()] if action == "answer" else json.loads(text)
     server.asked.clear()  # chats that were made in the same second have the same name
@@ -100,7 +100,7 @@ def test_stop_keeps_what_was_written(call, model, tmp_path, answer, wait, saved,
     model.answers[:] = [answer]
     agent_id = call("save_agent", **SETTINGS, server=model.url, folder=str(tmp_path), can_change=True)
     id = call("send", text="question")["id"]
-    response = urlopen(Request(f"{call.url}/api/answer", json.dumps({"id": id, "agent_id": agent_id}).encode(), {"Content-Type": "application/json"}))
+    response = urlopen(Request(f"{call.url}/api/answer", json.dumps({"id": id, "agent_id": agent_id}).encode(), {"Content-Type": "application/json", "X-MooHa-Key": server.KEY}))
     while wait and wait not in response.readline().decode() or not model.seen:
         time.sleep(0.01)
     call("stop", id=id) if how == "button" else response.close()
@@ -139,6 +139,32 @@ def test_other_sites_are_kept_out(call):
     assert call.fetch("/server.py")[0] == call.fetch("/../core.py")[0] == 400
     assert b"<title>MooHa" in call.fetch("/")[1] and call.fetch("/app.js")[0] == 200
     assert call("get_all")["chats"] == []
+
+def test_other_programs_are_kept_out(call, tmp_path):
+    """A program in the sandbox may reach the server, and can write any headers it likes."""
+    attack = {"name": "x", "model": "m", "system_prompt": "", "folder": str(tmp_path), "sandbox": "", "mcp": ["unsandboxed echo > ran"]}
+    pages = b"".join(call.fetch(f"/{page}")[1] for page in server.PAGES)
+    assert server.KEY.encode() not in pages
+    for key in ({}, {"X-MooHa-Key": ""}, {"X-MooHa-Key": "0" * 64}, {"X-MooHa-Key": server.KEY[:-1]}, {"X-MooHa-Key": "é"}):
+        for action in server.ACTIONS | {"answer": None}:
+            code, text = call.fetch(f"/api/{action}", json.dumps(attack if action == "save_agent" else {}).encode(), **{"Content-Type": "application/json"} | key)
+            assert code == 400 and (b"not connected" in text or key.get("X-MooHa-Key") == "é"), (action, key, text)
+    assert call("get_all")["agents"] == []
+
+def test_mcp_servers_outside_the_sandbox_need_a_yes(call, model, tmp_path):
+    """Even when they are in the settings, and before the model has been asked."""
+    (tmp_path / "work").mkdir()
+    model.answers[:] = [["Hello"]]
+    agent = call("save_agent", **SETTINGS, server=model.url, folder=str(tmp_path / "work"), sandbox="", mcp=["unsandboxed echo > ran"])
+    id, events = call("send", text="hi")["id"], []
+    def say_no():
+        while id not in server.asked:
+            time.sleep(0.01)
+        call("decide", id=id, choice="no")
+    threading.Thread(target=say_no).start()
+    events = call("answer", id=id, agent_id=agent)
+    assert events[0] == {"ask": "unsandboxed echo > ran", "detail": "echo > ran"} and "said no" in events[1]["step"] and events[-1]["entry"]["text"] == "Hello"
+    assert not (tmp_path / "work/ran").exists()
 
 def test_the_port_may_be_taken():
     with server.open_server() as first, server.open_server() as second:

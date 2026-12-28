@@ -1,4 +1,8 @@
 const memory = (() => { try { return localStorage; } catch { return {}; } })();  // it may be turned off in the browser
+if (location.hash.startsWith("#key=")) {  // the server lets nobody in without it
+  memory["mooha-key"] = location.hash.slice(5);
+  history.replaceState(null, "", "/");
+}
 // Everything is written in English, by the server too. Other languages have a file with translations, where {} is whatever stands in that place.
 const language = memory["mooha-language"] === "sv" ? "sv" : "en";
 const words = language === "en" ? {} : await (await fetch(`/${language}.json`)).json();
@@ -29,7 +33,7 @@ function html(parts, ...values) {
   return new String(parts.reduce((done, part, n) => done + fill(values[n - 1]) + part));
 }
 async function request(action, given = {}) {  // calls a function in server.py
-  const options = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(given) };
+  const options = { method: "POST", headers: { "Content-Type": "application/json", "X-MooHa-Key": memory["mooha-key"] ?? "" }, body: JSON.stringify(given) };
   const response = await fetch(`/api/${action}`, options).catch(() => { throw Error(t("Cannot reach MooHa. Is it running?")); });
   if (response.ok) return response;
   throw Error(await response.json());
