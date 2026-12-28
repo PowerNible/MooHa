@@ -24,9 +24,9 @@ Run AI agents on your own computer. Give each agent a role and a model, and let 
 3. If agents should run commands, install [Docker](https://docs.docker.com/get-started/get-docker/). MooHa asks before it builds the sandbox the first time, which takes a few minutes and about 2 GB.
 
 - **The programs are not signed,** so Windows and macOS warn the first time you open them. All versions are under [Releases](https://github.com/PowerNible/MooHa/releases).
-- **With [uv](https://docs.astral.sh/uv/getting-started/installation/)** instead, which also gets Python if you need it. MooHa then opens in your browser and runs until you press Ctrl+C in the terminal. Run the first line again to update.
+- **With [uv](https://docs.astral.sh/uv/getting-started/installation/)** instead, which also gets Python if you need it. MooHa then opens in your browser and runs until you press Ctrl+C in the terminal. Update it with `uv tool upgrade mooha`.
 ```
-uv tool install --force https://github.com/PowerNible/MooHa/archive/refs/heads/main.zip
+uv tool install mooha
 mooha
 ```
 - **To update** a program, download it again. Agents and chats are kept in `%APPDATA%\MooHa` on Windows and `~/.local/share/MooHa` on other systems, or in the folder `MOOHA_HOME` points to.
