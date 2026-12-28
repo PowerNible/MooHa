@@ -2,7 +2,7 @@
 import signal, socket
 from argparse import ArgumentParser
 from contextlib import suppress
-from threading import Thread
+from threading import Event, Thread
 
 from mooha import Problem, core
 
@@ -15,6 +15,8 @@ def chat(agent_id: str) -> None:
         while ear.recv(1):
             for bench in [*core.running.values()]:
                 bench.stop()
+            heard.set()
+    heard = Event()
     ear, mouth = socket.socketpair()  # Windows does not let Ctrl+C interrupt a thread that waits, but it can reach another one this way
     mouth.setblocking(False)
     signal.set_wakeup_fd(mouth.fileno())
@@ -25,9 +27,12 @@ def chat(agent_id: str) -> None:
         if text:
             id = core.send(text, id)["id"]
             print("AI: ", end="", flush=True)
+            heard.clear()
             try:
-                core.answer(id, agent_id, lambda event: print(event.get("text") or f"\n[{event['step']}]\n", end="", flush=True), confirm)
+                entry = core.answer(id, agent_id, lambda event: print(event.get("text") or f"\n[{event['step']}]\n", end="", flush=True), confirm)
                 print()
+                if not entry or "stopped" in entry:  # wait for the other thread to notice Ctrl+C too, or it could stop the next reply
+                    heard.wait(1)
             except Problem as error:
                 print(f"\n{error}")
 
