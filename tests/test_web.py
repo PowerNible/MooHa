@@ -1,4 +1,4 @@
-import threading, time
+import json, threading, time
 from http.server import BaseHTTPRequestHandler
 from socketserver import ThreadingTCPServer
 from types import SimpleNamespace
@@ -9,7 +9,7 @@ from conftest import use
 from mooha import Stopped, core
 from mooha.bench import Bench
 from mooha.tools import TOOLS
-from mooha.web import Reader
+from mooha.web import Reader, search_tool
 
 RESULTS = """<title>cows at DuckDuckGo</title><nav><a href="/settings">Settings</a></nav>
 <div><h2><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fcows.example%2Fa%3Fx%3D1%26copy%3D2&amp;rut=1">About <b>cows</b></a></h2>
@@ -34,6 +34,14 @@ def web():
                 self.send_header(name, value)
             self.end_headers()
             self.wfile.write(content if isinstance(content, bytes) else content.encode())
+        def do_POST(self):  # a search service for agents
+            asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            web.seen.append((asked["method"], asked["params"]))
+            content, status, kind = web.service[asked["method"]]
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.end_headers()
+            self.wfile.write(content.encode())
         def log_message(self, *_):
             pass
     with ThreadingTCPServer(("127.0.0.1", 0), Server) as server:
@@ -83,6 +91,36 @@ def test_search(web, bench):
     assert found == "cows at DuckDuckGo\n[About cows](https://cows.example/a?x=1&copy=2)\nCows are animals."
     assert bench.asked == [("fetch localhost", "Search for café & cows")]
     assert "gave no results" in bench.use("search_web", query="x")
+
+def test_search_services(web, bench):
+    def service(tool, needs, reply, status=200):
+        web.search_tool.cache_clear()
+        tools = [{"name": "read_page", "inputSchema": {}}, {"name": tool, "inputSchema": {"properties": needs | {"other": {}}, "required": list(needs)}}]
+        web.service = {"tools/list": (json.dumps({"id": 1, "result": {"tools": tools}}), 200, "application/json"), "tools/call": (reply, status, "")}
+        web.seen.clear()
+        return bench.use("search_web", query="cows")
+    web.search_tool, bench.agent.search = search_tool, f"{web.url}/mcp"
+    pages = [{"title": "Cows", "url": f"https://cows.example/{n}", "excerpts": ["See [milk](https://milk.example).\n\n![Cow](cow.png)", "x" * 9000]} for n in range(9)]
+    reply = "event: message\ndata: " + json.dumps({"id": 1, "result": {"content": [{"type": "text", "text": "{}"}], "structuredContent": {"results": pages}}}) + "\n\n"
+    found = service("web_search", {"goal": {"type": "string"}, "words": {"type": "array"}}, reply)
+    assert found.startswith("[Cows](https://cows.example/0)\nSee milk.\nCow\nxxx") and "/5)" in found and "/6)" not in found and len(found) <= bench.limit
+    assert web.seen[1:] == [("tools/call", {"name": "web_search", "arguments": {"goal": "cows", "words": ["cows"]}})]
+    assert bench.asked == [("fetch localhost", "Search for cows")]
+    bench.use("search_web", query="milk")
+    assert [method for method, _ in web.seen] == ["tools/list", "tools/call", "tools/call"]  # it only asks once what the service can do
+    def text(text, **more):
+        return json.dumps({"id": 1, "result": {"content": [{"type": "text", "text": text}]} | more})
+    one = {"query": {"type": "string"}}
+    assert service("search", one, text("Title: A\nURL: https://a.example\n\n---\n\nTitle: B")) == "Title: A\nURL: https://a.example\n\nTitle: B"
+    assert "said no: Too many" in service("search", one, text("Too many", isError=True)) and "gave no results" in service("search", one, text(""))
+    assert "said no: {'message': 'Moo'}" in service("search", one, '{"error": {"message": "Moo"}}') and "status 429). Wait" in service("search", one, "Wait", 429)
+    assert "no search tool" in service("find", one, "")
+
+def test_menus_are_left_out(web):
+    page = """<title>Cow</title><a href="/in">Log in</a><nav>Menu<main><h1>Cow</h1><ul><li><a lang="sv" hreflang="sv" href="/sv"><b>Ko</b></a></li></ul>
+<p>A <a lang="la" hreflang="la" href="/bos">Bos</a> can <a href="/in">come in</a>.</p></main><p>More</p><main>Last</main>"""
+    assert Reader("http://a/", True).text(page) == "Cow\nCow\nA [Bos](http://a/bos) can [come in](http://a/in).\nMore\nLast"
+    assert Reader("", False).text("<main>a</main>b") == "a\nb"
 
 def test_a_slow_page_can_be_stopped(web, bench):
     web.pages["/slow"] = "wait"

@@ -1,9 +1,8 @@
 """The tools that an agent can use. They only reach the agent's folder and the chat's own notes, see bench.py."""
-import os, re
+import os
 from collections import namedtuple
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import quote_plus, urlsplit
 
 from mooha import Problem, documents, require
 
@@ -156,11 +155,7 @@ def run_command(bench, command):
 def search_web(bench, query):
     """Search the web. Read the best results with fetch_url before you answer."""
     from mooha import web  # takes time to load, so it waits until it is needed
-    engine = bench.agent.search
-    found = web.read(bench, engine + quote_plus(query), True, f"Search for {query}")
-    others = re.search(rf"\]\(https?://(?!{re.escape(urlsplit(engine).netloc)})", found)
-    require(others, "The search engine gave no results. Try other words, or ask the user to wait a while or choose another search engine under Advanced.")
-    return found[: bench.limit]
+    return web.search(bench, query)
 
 @tool("Read {url}", "can_browse", url=text("The full address, starting with https://"),
       links={"type": "boolean", "description": "Also show where the links on the page lead", "default": False})

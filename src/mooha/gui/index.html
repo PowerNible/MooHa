@@ -34,7 +34,7 @@
     <label>Can change files and run commands <input name="can_change" type="checkbox" role="switch"></label></fieldset>
   <p class="caption">The agent only reaches the folder and its subfolders, and commands run in a sandbox without network unless you turn it on under Advanced. It asks you before it changes a file or runs a command.</p>
   <fieldset><label>Can search and read the web <input name="can_browse" type="checkbox" role="switch"></label></fieldset>
-  <p class="caption">The agent asks you before it visits a site, until you choose to always allow it. What it searches for goes to the search engine under Advanced.</p>
+  <p class="caption">The agent asks you before it visits a site, until you choose to always allow it. What it searches for goes to the search engine under Advanced, which may keep it.</p>
   <p id="exposed" class="caption error">The sandbox is turned off under Advanced. Commands, language servers and MCP servers can then reach everything on this computer.</p>
   <details><summary>Advanced</summary>
     <label class="stack">Allow without asking <textarea name="allow" rows="3" placeholder="run python -m pytest*&#10;write src/*&#10;fetch docs.python.org"></textarea></label>

@@ -24,7 +24,7 @@ BLANK = {"name": "", "model": "", "system_prompt": "", "tools": [], "temperature
          "check": "",  # the command that runs when the agent has changed files
          "mcp": [],  # commands that start MCP servers, in the sandbox unless they begin with "unsandboxed"
          "network": False,  # whether commands in the sandbox reach the internet
-         "search": "https://html.duckduckgo.com/html/?q="}  # the search engine. What to search for is added at the end.
+         "search": "https://mcp.parallel.ai/mcp"}  # a search service for agents (/mcp), or an address where the search words are added at the end
 IN_GROUP = """\n\nSeveral participants share this chat. Messages from the others start with their name in square brackets. \
 You are {}. Answer only for yourself and do not start with your own name."""
 WITH_FOLDER = """\n\nYou work in the folder {} with your tools. Read what you need before you answer, and never guess what a file \
@@ -85,7 +85,7 @@ def save_agent(id: str | None = None, **given) -> str:
         setattr(agent, name, kind(value).strip() if kind is str else kind(value))
     require(0 < len(agent.name) <= 60 and agent.model and 0 <= agent.temperature <= 2, "Check the name, model and temperature.")
     require(1 <= agent.max_steps <= 1000 and agent.context >= 2048, "The agent needs 1 to 1000 steps and at least 2048 tokens.")
-    require(agent.search.startswith(("http://", "https://")), "The search engine needs a full address that ends where the search words go.")
+    require(agent.search.startswith(("http://", "https://")), "The search engine needs a full address, starting with https://.")
     if agent.folder:
         folder = Path(agent.folder.strip('"')).expanduser()  # Windows puts quotation marks around a path copied from Explorer
         require(folder.is_absolute() and folder.is_dir(), "The folder does not exist. Give the full path.")
