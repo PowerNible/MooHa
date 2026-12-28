@@ -75,7 +75,7 @@ python -m venv .venv
 - **Try your changes** with `.venv/bin/python -m mooha`. Set `MOOHA_HOME` to another folder first if you want to keep your own agents and chats out of it. The server only accepts connections from your own computer.
 - **How it fits together:** `core.py` runs the agents and keeps the chats, on top of `model.py` (the model server), `bench.py` (permissions, notes and the log), `tools.py` (what agents can do) and `web.py` (searches and web pages). `servers.py` talks to MCP servers and language servers, and `sandbox.py` starts them. `acp.py` (code editors), `__main__.py` (the terminal) and `gui/` build on the rest, never the other way around. Everything that can be stopped runs inside `bench.stoppable`.
 - **A new tool** is a function with `@tool`. If it changes anything, it must call `bench.ask` first. A new language is one line in `servers.py`.
-- **Every push** is tested on Windows, macOS and Linux. The test of the sandbox is skipped if Docker or the image `mooha-sandbox` is missing. To publish a version, change it in `src/mooha/__init__.py` and push a tag such as `v0.3.0`. The programs are then built, checked and added to a release, and the package is sent to PyPI.
+- **Every push** is tested on Windows, macOS and Linux. The test of the sandbox is skipped if Docker or the image `mooha-sandbox` is missing. To publish a version, change it in `src/mooha/__init__.py`. When that reaches `main` and all checks pass, the programs are added to a release and the package is sent to PyPI.
 
 ## License
 [MIT](LICENSE)

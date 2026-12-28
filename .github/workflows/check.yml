@@ -1,5 +1,5 @@
-# Tests every change on Windows, macOS and Linux, and builds the program for all three. A tag such as v0.3.0 also publishes it
-# under Releases and on PyPI, which has to know this repository, this file and the environment pypi as a trusted publisher.
+# Tests every change on Windows, macOS and Linux, and builds the program for all three. When a new version
+# reaches main, it is published under Releases and on PyPI, which has to know this repository, this file and the environment pypi as a trusted publisher.
 name: Check
 on: [push, pull_request]
 permissions:
@@ -60,19 +60,28 @@ jobs:
       - run: powershell -ExecutionPolicy Bypass -File install.ps1
       - run: if (-not (Test-Path "$env:LOCALAPPDATA\Programs\MooHa\MooHa.exe")) { throw "MooHa was not installed." }
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, build]
+    if: github.ref == 'refs/heads/main'
+    needs: [test, build, installer]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env: {GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}"}
+    outputs: {new: "${{ steps.version.outputs.new }}"}
     steps:
-      - uses: actions/download-artifact@v8
-        with: {merge-multiple: true}
-      - run: gh release create "$GITHUB_REF_NAME" MooHa-* --generate-notes --repo "$GITHUB_REPOSITORY"
-        env: {GH_TOKEN: "${{ github.token }}"}
+      - uses: actions/checkout@v7
+      - id: version
+        run: |
+          tag=v$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' src/mooha/__init__.py)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          gh release view "$tag" || echo "new=true" >> "$GITHUB_OUTPUT"
+      - if: steps.version.outputs.new
+        uses: actions/download-artifact@v8
+        with: {path: programs, merge-multiple: true}
+      - if: steps.version.outputs.new
+        run: gh release create "${{ steps.version.outputs.tag }}" programs/MooHa-* --generate-notes --target "$GITHUB_SHA"
   pypi:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, build]
+    needs: release
+    if: needs.release.outputs.new
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -80,6 +89,5 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v7
-      - run: grep -qx "__version__ = \"${GITHUB_REF_NAME#v}\"" src/mooha/__init__.py
       - run: pipx run build
       - uses: pypa/gh-action-pypi-publish@release/v1
