@@ -22,7 +22,7 @@ class Program:
     def __init__(self, command: str | list[str], folder: Path | None = None, image: str = "", network=False, read_only=False, **more):
         self.container, self.stopped = image and f"mooha-{os.urandom(8).hex()}", False
         if image:
-            # It must always be possible to recover the history. Without a user, root owns new files on Linux.
+            # Without a user, root owns new files on Linux.
             git = ["-v", f"{folder / '.git'}:/work/.git:ro"] if (folder / ".git").exists() else []
             user = ["--user", f"{os.getuid()}:{os.getgid()}"] if hasattr(os, "getuid") else []
             command = [*LIMITS.split(), "--name", self.container, "--network", "bridge" if network else "none",
@@ -62,8 +62,13 @@ def run(command: str, folder: Path, image: str, bench) -> tuple[str, int | None]
     """Run a command to its end. Returns what it wrote and the exit code."""
     if not image:
         return Program(command, folder, stdin=DEVNULL).output(bench, SECONDS)
-    network = bench.agent.network
-    shells, mark = idle[folder, image, network, (folder / ".git").exists()], os.urandom(16).hex()
+    home, git, network = bench.state.parents[1], folder / ".git", bench.agent.network  # MooHa's own files are in home
+    require(not home.is_relative_to(folder) and not folder.is_relative_to(home / "agents"),
+            "The sandbox cannot be used in a folder that has MooHa's own files, because they decide what agents may do. Choose a smaller folder.")
+    if not git.exists():  # Git runs programs that .git names, so the sandbox may not make one either. Git does not mind an empty one.
+        with suppress(OSError):
+            git.mkdir()
+    shells, mark = idle[folder, image, network, git.exists()], os.urandom(16).hex()
     shell = shells.pop() if shells else Program("sh", folder, image, network)
     if shell.process.poll() is not None:  # it has ended since the last command
         return run(command, folder, image, bench)

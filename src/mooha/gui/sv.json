@@ -75,6 +75,8 @@
 "Nothing in .git may be changed.": "Inget i .git får ändras.",
 "Off, everything runs directly on the computer": "Av, allt körs direkt på datorn",
 "Open MooHa through localhost.": "Öppna MooHa via localhost.",
+"This page is not connected to MooHa. Use the address that MooHa opened or showed when it started.": "Den här sidan är inte ansluten till MooHa. Använd adressen som MooHa öppnade eller visade när det startade.",
+"The sandbox cannot be used in a folder that has MooHa's own files, because they decide what agents may do. Choose a smaller folder.": "Sandlådan kan inte användas i en mapp som har MooHas egna filer, eftersom de bestämmer vad agenter får göra. Välj en mindre mapp.",
 "Planner": "Planerare",
 "Ran {}": "Körde {}",
 "Reached the limit of {} steps": "Nådde gränsen på {} steg",

@@ -160,7 +160,7 @@ def test_going_around_in_circles(run, folder):
                     reason=f"needs Docker and {IMAGE}")
 def test_sandbox(run, bench, folder, monkeypatch):
     bench.agent.sandbox = IMAGE
-    (folder / ".git").mkdir()
+    assert "Read-only" in run("run_command", command="git init")[0]  # it could make a hook, which the user's own git would run
     assert run("run_command", command="cat a.txt; echo new > new.txt; ls /work")[0].startswith("line 1\néñü")
     assert (folder / "new.txt").read_text() == "new\n"
     assert "Read-only" in run("run_command", command="touch .git/x")[0]
@@ -182,6 +182,14 @@ def test_sandbox(run, bench, folder, monkeypatch):
     changed = run("edit_file", path="a.py", old_text="add(3, 4)", new_text="add(3)")[0]
     assert 'a.py:4: Argument missing for parameter "b"' in changed and "a.py:3" not in changed  # the error in line 3 was there before
     assert "b.py:1: def add(" in run("look_up", path="a.py", line=1, name="add")[0]
+
+def test_no_sandbox_around_the_files_of_mooha(run, bench, tmp_path):
+    (tmp_path / "agents").mkdir()
+    bench.agent.sandbox = "x"
+    for folder in (tmp_path, tmp_path.parent, tmp_path / "agents"):
+        bench.folder = folder
+        assert "MooHa's own files" in run("run_command", command="echo hi")[0]
+        assert not (folder / ".git").exists()
 
 @pytest.mark.skipif(os.name == "nt", reason="the fake docker is a shell script")
 def test_images_are_fetched_after_a_question(run, bench, tmp_path, monkeypatch):
@@ -247,7 +255,7 @@ def test_mcp(run, bench, tmp_path):
     assert names() == [*TOOLS, "find_tools"]  # ten tools are too many to send every time
     assert "my_server__tool3" in run("find_tools", query="number 3")[0] and "my_server__tool3" in names() and len(names()) <= len(TOOLS) + 6
     assert json.loads(run("my_server__tool3", name="x")[0]) == {"name": "tool3", "arguments": {"name": "x"}}
-    assert bench.asked == [("use my_server__tool3", '{\n  "name": "x"\n}')]
+    assert bench.asked == [*((f"unsandboxed {command}", command) for command in bench.agent.mcp), ("use my_server__tool3", '{\n  "name": "x"\n}')]
     assert run("my_server__tool8")[0].startswith("Error:") and "stopped" in run("my_server__tool9")[0]
     assert servers.connect(servers.ToolServer, bench.agent.mcp[0], bench, "").open  # started again
 
