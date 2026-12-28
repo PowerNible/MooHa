@@ -21,7 +21,7 @@ def get_all() -> dict:
         with suppress(OSError, ValueError, TypeError):  # a broken file should not hide the others
             if file.name.endswith(".json"):
                 chats.append((changed := file.stat().st_mtime_ns, file.name[:-5], core.load_title(file.path, changed)))
-    return {"agents": [{"id": id, "can_change": core.can_change(agent)} | vars(agent) for id, agent in agents.items()], "blank": core.BLANK | {"can_change": False},
+    return {"agents": [{"id": id} | core.switches(agent) | vars(agent) for id, agent in agents.items()], "blank": core.BLANK | {"can_change": False, "can_browse": False},
             "chats": [{"id": id, "title": title} for _, id, title in sorted(chats, reverse=True)]}
 
 def get_log(id: str) -> list[dict]:
@@ -29,9 +29,9 @@ def get_log(id: str) -> list[dict]:
     file = core.find("chats", id).with_suffix(".jsonl")
     return [json.loads(line) for line in file.read_text(encoding="utf-8").splitlines()[-200:]] if file.exists() else []
 
-def save_agent(can_change=None, **given) -> str:
+def save_agent(**given) -> str:
     with core.changing:
-        return core.save_agent(change=can_change, **given)
+        return core.save_agent(**given)
 
 def stop(id: str) -> None:  # what has been written so far is saved
     if id in core.running:

@@ -49,7 +49,7 @@ def ask(model):
     """Let an agent answer a question, or the next one in a chat. Returns what the model saw, and the reply is in ask."""
     def ask(text, *answers, id=None, agent="a", choice="no", **settings):
         agent_file = core.HOME / f"agents/{agent}.toml"
-        core.store_agent(agent_file, core.Agent(**core.BLANK | {"name": agent.upper(), "model": "m", "system_prompt": "Hi", "server": model.url, "tools": list(TOOLS)} | settings))
+        core.store_agent(agent_file, core.Agent(**core.BLANK | {"name": agent.upper(), "model": "m", "system_prompt": "Hi", "server": model.url, "tools": list(TOOLS) if "folder" in settings else []} | settings))
         model.answers[:], model.seen[:], ask.events = answers, [], []
         ask.id = core.send(text, id)["id"] if text else id
         ask.entry = core.answer(ask.id, agent, ask.events.append, lambda rule, detail: choice)

@@ -3,20 +3,22 @@ import os, re
 from collections import namedtuple
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import quote_plus, urlsplit
 
 from mooha import Problem, documents, require
 
 MAX_ENTRIES, MAX_BYTES = 200, 10_000_000
 SKIPPED = {".git", ".venv", "venv", "node_modules", "__pycache__", "dist", "build"}  # not searched
-# The function takes the workbench and then the arguments. The label is shown in the chat. If the tool can change something, the user decides who may have it.
-Tool = namedtuple("Tool", "function label parameters description changes", defaults=[False])
+# The function takes the workbench and then the arguments. The label is shown in the chat. The tool needs that the agent has a "folder",
+# or that the user has turned on "can_change" or "can_browse" in its settings.
+Tool = namedtuple("Tool", "function label parameters description needs", defaults=[""])
 TOOLS: dict[str, Tool] = {}
 
-def tool(label: str, changes: bool = False, **properties):
+def tool(label: str, needs: str = "", **properties):
     """Turn a function into a tool. Its docstring is the description that the model gets."""
     required = [name for name, about in properties.items() if "default" not in about]
     def add(function):
-        TOOLS[function.__name__] = Tool(function, label, {"type": "object", "properties": properties, "required": required}, function.__doc__, changes)
+        TOOLS[function.__name__] = Tool(function, label, {"type": "object", "properties": properties, "required": required}, function.__doc__, needs)
         return function
     return add
 
@@ -42,7 +44,7 @@ def load(path: str | Path, changed: int = 0) -> bytes:
         require(os.fstat(file.fileno()).st_size <= MAX_BYTES, "The file is too large.")
         return file.read()
 
-@tool("Looked in {path}", path=FOLDER)
+@tool("Looked in {path}", "folder", path=FOLDER)
 def list_files(bench, path="."):
     """List the files and subfolders in a folder."""
     folder = bench.resolve(path)
@@ -128,12 +130,12 @@ def fit(new: str, old: str) -> str:
     new = new.replace("\r\n", "\n")
     return new.replace("\n", "\r\n") if "\r\n" in old else new
 
-@tool("Wrote {path}", True, path=FILE, content=text("The entire contents of the file"))
+@tool("Wrote {path}", "can_change", path=FILE, content=text("The entire contents of the file"))
 def write_file(bench, path, content):
     """Create a text file, or replace everything in it. Prefer edit_file for changing a file that exists."""
     return bench.write(path, lambda old: fit(content, old))
 
-@tool("Changed {path}", True, path=FILE, old_text=text("The text to remove, exactly as in the file"), new_text=text("The text to put there instead"))
+@tool("Changed {path}", "can_change", path=FILE, old_text=text("The text to remove, exactly as in the file"), new_text=text("The text to put there instead"))
 def edit_file(bench, path, old_text, new_text):
     """Replace a part of a text file."""
     def change(old):
@@ -143,41 +145,26 @@ def edit_file(bench, path, old_text, new_text):
         return old.replace(wanted, fit(new_text, old))
     return bench.write(path, change)
 
-@tool("Ran {command}", True, command=text("The command, for example python -m pytest"))
+@tool("Ran {command}", "can_change", command=text("The command, for example python -m pytest"))
 def run_command(bench, command):
     """Run a command in the folder, for example to test code. It cannot take input."""
     if bench.agent.sandbox:
-        bench.ask(f"run {command}", command)
+        bench.ask(f"{'online' if bench.agent.network else 'run'} {command}", command)
     return bench.execute(command)
 
-@tool("Fetched {url}", True, url=text("The full address, starting with https://"))
-def fetch_url(bench, url):
-    """Fetch a web page as text."""
-    from html import unescape  # these take time to load, so they wait until they are needed
-    from ssl import create_default_context
-    from urllib.error import HTTPError
-    from urllib.parse import urljoin, urlsplit
-    from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
+@tool("Searched the web for {query}", "can_browse", query=text("What to search for"))
+def search_web(bench, query):
+    """Search the web. Read the best results with fetch_url before you answer."""
+    from mooha import web  # takes time to load, so it waits until it is needed
+    engine = bench.agent.search
+    found = web.read(bench, engine + quote_plus(query), True, f"Search for {query}")
+    others = re.search(rf"\]\(https?://(?!{re.escape(urlsplit(engine).netloc)})", found)
+    require(others, "The search engine gave no results. Try other words, or ask the user to wait a while or choose another search engine under Advanced.")
+    return found[: bench.limit]
 
-    from certifi import where
-    stay = type("Stay", (HTTPRedirectHandler,), {"redirect_request": lambda *_: None})  # because the user has to allow every host
-    web = build_opener(stay, HTTPSHandler(context=create_default_context(cafile=os.environ.get("SSL_CERT_FILE") or where())))
-    for _ in range(5):
-        host = urlsplit(url).hostname
-        require(host and url.startswith(("http://", "https://")), "Give a full address, for example https://example.com/page.")
-        bench.ask(f"fetch {host}", url)
-        with bench.stoppable(lambda: None):
-            try:
-                response = web.open(Request(url, headers={"User-Agent": "MooHa"}), timeout=30)
-            except HTTPError as error:
-                response = error
-            data, about = response.read(MAX_BYTES + 1), response.headers
-        if response.status not in (301, 302, 303, 307, 308):
-            break
-        url = urljoin(url, about["Location"])
-    require(len(data) <= MAX_BYTES, "The page is too large.")
-    page = data.decode(about.get_content_charset("utf-8"), errors="replace")
-    if "html" in about.get_content_type():
-        page = unescape(re.sub(r"(?is)<(script|style)\b.*?</\1>|<[^>]+>", " ", page))
-        page = re.sub(r"[ \t]+", " ", re.sub(r"\s*\n\s*", "\n", page)).strip()
-    return page if response.status < 400 else f"[Status {response.status}]\n{page}"
+@tool("Read {url}", "can_browse", url=text("The full address, starting with https://"),
+      links={"type": "boolean", "description": "Also show where the links on the page lead", "default": False})
+def fetch_url(bench, url, links=False):
+    """Read a web page or a PDF on the web."""
+    from mooha import web
+    return web.read(bench, url, links)

@@ -194,7 +194,8 @@ const ACTIONS = {  // what the buttons with data-do do. They get the button and 
         ${seconds} s, at ${time.slice(11)}</small></summary><pre>${Object.entries(data).map(([key, value]) => `${key}: ${plain(value)}`).join("\n\n")}</pre></details>`)}`;
     $("trace").showModal();
   },
-  settings(_, id) {
+  async settings(_, id) {
+    await load();  // the rules may have changed since then, for example through "Always allow"
     editing = byId(id);
     fields.model.replaceChildren();
     fill({ ...blank, server: byId(order[0])?.server ?? blank.server, ...editing, template: "" });
@@ -236,7 +237,7 @@ text.onkeydown = event => {
 };
 form.onsubmit = event => {
   event.preventDefault();
-  finish("save_agent", { id: editing?.id, ...Object.fromEntries(new FormData(form)), thinking: fields.thinking.checked, can_change: fields.can_change.checked });
+  finish("save_agent", { id: editing?.id, ...Object.fromEntries(new FormData(form)), ...Object.fromEntries([...form.querySelectorAll("[role=switch]")].map(({ name, checked }) => [name, checked])) });
 };
 fields.server.onchange = listModels;
 fields.temperature.oninput = () => fill({});

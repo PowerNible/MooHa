@@ -7,7 +7,6 @@ from conftest import use
 
 from mooha import core
 from mooha.gui import server
-from mooha.tools import TOOLS
 
 SETTINGS = {"name": "Zoë", "model": "m1", "system_prompt": "Hi", "temperature": 0.2}
 
@@ -44,13 +43,15 @@ def test_tools_follow_the_settings(call, tmp_path):
     id = call("save_agent", **SETTINGS, folder=f'"{tmp_path}"', allow="run ls\n\n write * ", context="4096")
     assert (load(id).folder, load(id).allow, load(id).context) == (str(tmp_path), ["run ls", "write *"], 4096)
     assert "read_file" in load(id).tools and "write_file" not in load(id).tools
-    call("save_agent", id=id, **SETTINGS, can_change=True)
-    assert load(id).tools == list(TOOLS) and call("get_all")["agents"][0]["can_change"]
+    for change, browse in ((True, False), (True, True), (False, True)):
+        call("save_agent", id=id, **SETTINGS, can_change=change, can_browse=browse)
+        assert ("write_file" in load(id).tools, "search_web" in load(id).tools, "look_up" in load(id).tools) == (change, browse, True)
+        assert [call("get_all")["agents"][0][name] for name in ("can_change", "can_browse")] == [change, browse]
     call("save_agent", id=id, tools=["write_file"], can_change=True)
     assert load(id).tools == ["write_file"]  # a list written by hand is kept
 
 @pytest.mark.parametrize("change", [
-    {"temperature": 3}, {"temperature": "x"}, {"name": "  "}, {"model": ""}, {"folder": "agents"}, {"folder": "/missing"}, {"context": 100}, {"max_steps": ""},
+    {"temperature": 3}, {"temperature": "x"}, {"name": "  "}, {"model": ""}, {"folder": "agents"}, {"folder": "/missing"}, {"context": 100}, {"max_steps": ""}, {"search": "duckduckgo.com"},
     {"id": "../a"}, {"id": "missing"}])
 def test_bad_settings_are_rejected(call, change):
     call("save_agent", 400, **SETTINGS | change)

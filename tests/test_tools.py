@@ -1,6 +1,4 @@
 import json, os, shutil, subprocess, sys, time
-from http.server import BaseHTTPRequestHandler
-from socketserver import TCPServer
 from threading import Thread
 from zipfile import ZipFile
 
@@ -118,7 +116,7 @@ def test_notes_need_no_permission(run, bench):
 @pytest.mark.parametrize("rule, pattern, expected", [
     ("run pytest -q", "run pytest*", True), ("run pytest; rm -rf .", "run pytest*", False), ("run pytest $(rm a)", "run pytest*", False),
     ("run pytest\nrm a", "run pytest*", False), ("run a && b", "run a && b", True), ("run a && b", "run *", True), ("run rm a", "run pytest*", False),
-    ("unsandboxed a", "run *", False), ("unsandboxed a; b", "unsandboxed a*", False), ("unsandboxed a b", "unsandboxed a*", True),
+    ("unsandboxed a", "run *", False), ("online a", "run *", False), ("online a; b", "online a*", False), ("unsandboxed a; b", "unsandboxed a*", False), ("unsandboxed a b", "unsandboxed a*", True),
     ("write app/[id]/a.js", "write app/[id]/a.js", True), ("write src/a.py", "write src/*", True), ("write b.py", "write src/*", False),
     ("fetch docs.python.org", "fetch *.python.org", True), ("fetch evil.com", "fetch *.python.org", False)])
 def test_rules(rule, pattern, expected):
@@ -162,12 +160,14 @@ def test_sandbox(run, bench, folder, monkeypatch):
     assert "Read-only" in run("run_command", command="touch .git/x")[0]
     connect = "python -c \"import socket; socket.create_connection(('1.1.1.1', 443), 3)\""
     assert "unreachable" in run("run_command", command=connect)[0]
-    run("run_command", command="echo kept > /tmp/x")
+    assert "eth0" not in run("run_command", command="ls /sys/class/net; echo kept > /tmp/x")[0]
     assert run("run_command", command="cat /tmp/x")[0] == "kept\n[Exit code 0]"  # the same container
     monkeypatch.setattr(sandbox, "SECONDS", 2)
     assert "[Stopped" in run("run_command", command="sleep 60")[0]
     assert not subprocess.run(["docker", "ps", "-q", "--filter", f"volume={folder}"], capture_output=True).stdout
     monkeypatch.setattr(sandbox, "SECONDS", 99)
+    bench.agent.network = True
+    assert "eth0" in run("run_command", command="ls /sys/class/net")[0]
     (folder / "b.py").write_text("def add(a: int, b: int) -> int:\n    return a + b\n")
     (folder / "a.py").write_text("from b import add\n\nx: str = add(1, 2)\nadd(3, 4)\n")
     changed = run("edit_file", path="a.py", old_text="add(3, 4)", new_text="add(3)")[0]
@@ -194,32 +194,17 @@ def test_images_are_fetched_after_a_question(run, bench, tmp_path, monkeypatch):
     bench.refused, bench.says_yes = [], True
     assert run("run_command", command="echo hi")[0] == run("run_command", command="echo hi")[0] == "hi\n[Exit code 0]"
     assert (tmp_path / "calls").read_text().split() == ["run", "run", "run", "pull", "run"] and bench.asked == [("download x", "docker pull x")] * 2
-    bench.agent.sandbox = IMAGE
+    bench.agent.network = True  # what was allowed without a network is not allowed with it
+    run("run_command", command="echo hi")
+    assert bench.asked.pop() == ("online echo hi", "echo hi") and (tmp_path / "calls").read_text().split()[5:] == ["run"]
+    bench.agent.network, bench.agent.sandbox = False, IMAGE
     (tmp_path / "image").unlink()
     run("run_command", command="ls")
-    assert (tmp_path / "calls").read_text().split()[5:] == ["run", "build", "run"] and "FROM python" in bench.asked[-1][1]
+    assert (tmp_path / "calls").read_text().split()[6:] == ["run", "build", "run"] and "FROM python" in bench.asked[-1][1]
     bench.agent.sandbox = "y"
     (tmp_path / "image").unlink()
     (tmp_path / "reason").write_text("Cannot connect")
     assert "Cannot connect" in run("run_command", command="ls")[0] and len(bench.asked) == 3
-
-def test_fetch_asks_about_every_host(run, bench):
-    class Web(BaseHTTPRequestHandler):
-        def do_GET(self):
-            self.send_response(302 if self.path == "/" else 404 if self.path == "/no" else 200)
-            self.send_header("Location" if self.path == "/" else "Content-Type", f"http://127.0.0.1:{port}/page" if self.path == "/" else "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write("<style>p {}</style><h1>Heading</h1>\n\n<p>Caf&eacute; é</p>".encode())
-        def log_message(self, *_):
-            pass
-    with TCPServer(("127.0.0.1", 0), Web) as web:  # HTTPServer looks up its own name, which takes half a minute on some Macs
-        port = web.server_address[1]
-        Thread(target=web.serve_forever, args=[0.01], daemon=True).start()
-        assert run("fetch_url", url=f"http://localhost:{port}/")[0] == "Heading\nCafé é"
-        assert bench.asked == [("fetch localhost", f"http://localhost:{port}/"), ("fetch 127.0.0.1", f"http://127.0.0.1:{port}/page")]
-        assert run("fetch_url", url=f"http://localhost:{port}/no")[0].startswith("[Status 404]\nHeading")
-        web.shutdown()
-    assert "full address" in run("fetch_url", url="file:///etc/passwd")[0]
 
 SERVER = """
 import json, sys

@@ -1,4 +1,5 @@
-"""Runs programs. In a Docker image they only reach the agent's folder, and only MCP servers reach the network."""
+"""Runs programs. In a Docker image they only reach the agent's folder. MCP servers also reach the network, and commands
+do if the user allows it."""
 import os, re, shlex, signal
 from collections import defaultdict
 from contextlib import suppress
@@ -61,8 +62,9 @@ def run(command: str, folder: Path, image: str, bench) -> tuple[str, int | None]
     """Run a command to its end. Returns what it wrote and the exit code."""
     if not image:
         return Program(command, folder, stdin=DEVNULL).output(bench, SECONDS)
-    shells, mark = idle[folder, image, (folder / ".git").exists()], os.urandom(16).hex()
-    shell = shells.pop() if shells else Program("sh", folder, image)
+    network = bench.agent.network
+    shells, mark = idle[folder, image, network, (folder / ".git").exists()], os.urandom(16).hex()
+    shell = shells.pop() if shells else Program("sh", folder, image, network)
     if shell.process.poll() is not None:  # it has ended since the last command
         return run(command, folder, image, bench)
     # timeout ends the command even if MooHa is closed before it is done.

@@ -92,7 +92,7 @@ class ToolServer(Server):
             page = ask("tools/list", **cursor)
             for spec in page["tools"]:  # the name of the server comes first, so that two servers can have tools with the same name
                 name = re.sub(r"[^a-zA-Z0-9_-]", "_", f"{server}__{spec['name']}")[:64]
-                self.tools[name] = Tool(partial(self.use, name, spec["name"]), f"Used {name}", spec["inputSchema"], spec.get("description") or "", True)
+                self.tools[name] = Tool(partial(self.use, name, spec["name"]), f"Used {name}", spec["inputSchema"], spec.get("description") or "", "can_change")
             cursor = {"cursor": page["nextCursor"]} if page.get("nextCursor") else None
 
     def use(self, name: str, original: str, bench, /, **given) -> str:  # / because the arguments may have the same names
@@ -169,7 +169,7 @@ def new_errors(bench, path: str, old: str, new: str) -> str:
     lines = [f"{path}:{line}: {message}" for message, line in after if message not in dict(before)][:20]
     return "\n".join(["\nThe change causes these errors. Fix them if they are real:", *lines]) if lines else ""
 
-@tool("Looked up {name}", path=FILE, line={"type": "integer", "description": "The line where the name is"}, name=text("The name, exactly as in the code"))
+@tool("Looked up {name}", "folder", path=FILE, line={"type": "integer", "description": "The line where the name is"}, name=text("The name, exactly as in the code"))
 def look_up(bench, path, line, name):
     """Find out what a name in the code is, where it is defined and everywhere it is used. More exact than search_files."""
     def lines_of(path):

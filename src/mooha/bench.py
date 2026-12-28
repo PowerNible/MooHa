@@ -17,7 +17,7 @@ FEW = 5  # this many tools from MCP servers are always sent. If there are more, 
 def allowed(rule: str, allow: list[str]) -> bool:
     """Whether anything in the list allows the rule. A * means anything, but does not allow several commands at once."""
     kind = rule.partition(" ")[0]
-    combined = kind in ("run", "unsandboxed") and re.search(r"[;&|<>`$()%\n\r]", rule)
+    combined = kind in ("run", "online", "unsandboxed") and re.search(r"[;&|<>`$()%\n\r]", rule)
     return any(pattern in (rule, f"{kind} *") or not combined and fnmatchcase(rule, pattern) for pattern in allow)
 
 def read_arguments(tool: Tool, written: str) -> dict:
@@ -42,11 +42,17 @@ def find_tools(bench, query: str) -> str:
 
 class Bench:
     def __init__(self, agent, state: Path, confirm):
-        self.agent, self.state, self.confirm, self.folder = agent, state.resolve(), confirm, Path(agent.folder).resolve()
+        self.agent, self.state, self.confirm = agent, state.resolve(), confirm
+        self.folder = Path(agent.folder).resolve() if agent.folder else self.state
         self.limit = min(agent.context * 3 // 4, 30_000)  # characters in one tool result, so at most a quarter of the context
-        self.tools = {name: TOOLS[name] for name in agent.tools if agent.folder and name in TOOLS}
+        self.tools = {name: TOOLS[name] for name in agent.tools if name in TOOLS and (agent.folder or TOOLS[name].needs in ("", "can_browse"))}
+        if not agent.folder and not self.can("can_browse"):  # then there is nothing to use them for
+            self.tools = {}
         self.hidden, self.refused, self.changed, self.failure, self.waited = set(), [], False, "", 0.0
         self.stopped, self.interrupt = False, lambda: None
+
+    def can(self, need: str) -> bool:
+        return any(tool.needs == need for tool in self.tools.values())
 
     @contextmanager
     def stoppable(self, interrupt):
@@ -71,7 +77,7 @@ class Bench:
     def connect(self) -> list[str]:
         """Add the tools from the agent's MCP servers. Returns a line about each server that could not be started."""
         extra, failed = {}, []
-        for command in self.agent.mcp if self.tools else []:
+        for command in self.agent.mcp if self.tools and self.agent.folder else []:
             try:
                 image = "" if command.startswith(OUTSIDE) else self.agent.sandbox
                 extra |= servers.connect(servers.ToolServer, command.removeprefix(OUTSIDE), self, image).tools
@@ -144,7 +150,7 @@ class Bench:
             require(tool, f"There is no such tool. You have: {', '.join(self.tools)}.")
             given = read_arguments(tool, call["arguments"])
             result = tool.function(self, **given)
-            result = result if name == "read_file" else self.shorten(result)  # read_file splits the file itself
+            result = result if name == "read_file" else self.shorten(result, name != "fetch_url")  # read_file splits the file itself
             step = tool.label.format(**{"path": "the folder"} | {key: "\n".join(f"☐ {item}" for item in value) if isinstance(value, list) else str(value)[:200]
                                                                 for key, value in given.items() if value != "."})
         except Exception as error:
@@ -155,14 +161,14 @@ class Bench:
         self.log("tool", began + self.waited, name=name, arguments=given, result=result)
         return result, step
 
-    def shorten(self, result: str) -> str:
+    def shorten(self, result: str, both_ends: bool = True) -> str:
         """Save a long result to a file, so that the model can search it instead of getting everything at once."""
         if len(result) <= self.limit:
             return result
         name, part = f"result-{len([*self.state.glob('result-*')]) + 1}.txt", self.limit // 4
         self.note(name, result, "w")
         about = f"[The result has {len(result)} characters. All of it is in {NOTES}/{name}. Use search_files or read_file to see more.]"
-        return f"{result[:part]}\n[...]\n{result[-part:]}\n{about}"
+        return f"{result[:part]}\n[...]\n{result[-part:]}\n{about}" if both_ends else f"{result[: part * 3]}\n[...]\n{about}"
 
     def check(self) -> str:
         """Run the agent's check if it has changed anything. Returns a line to show in the chat. The errors for the model are kept in failure."""
@@ -181,7 +187,7 @@ class Bench:
         """What is left to do when the model seems to think it is done. Empty if the agent cannot change anything anyway."""
         left = re.search(r"^- \[ \] (.*)", self.recall("plan.md"), re.MULTILINE)
         plan = left and f"The plan is not finished. Next step: {left[1]}\nDo it and tick it off with finish_step, or explain what is stopping you."
-        return (self.failure or plan) if any(tool.changes for tool in self.tools.values()) else ""
+        return (self.failure or plan) if self.can("can_change") or self.can("can_browse") else ""
 
     def memory(self) -> str:
         """The plan and the notes, which the model sees again in every reply."""

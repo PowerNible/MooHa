@@ -11,7 +11,7 @@ from mooha.tools import TOOLS
 
 OPTIONS = [{"optionId": id, "name": name, "kind": kind} for id, name, kind in (
     ("always", "Always allow", "allow_always"), ("yes", "Allow", "allow_once"), ("no", "Deny", "reject_once"))]
-KINDS = {"write": "edit", "run": "execute", "unsandboxed": "execute", "fetch": "fetch"}
+KINDS = {"write": "edit", "run": "execute", "online": "execute", "unsandboxed": "execute", "fetch": "fetch"}
 
 def written(text: str) -> list[dict]:
     return [{"type": "content", "content": {"type": "text", "text": text}}] if text else []
@@ -64,7 +64,8 @@ class Editor(Connection):
             return answer["outcome"].get("optionId")
         chat = core.send("".join(map(read, prompt)), chat)["id"]
         self.sessions[session] = folder, chat
-        # An agent without tools has never had a folder. It gets all of them, because the user is asked before anything changes.
-        tools = core.load_agent(core.find("agents", self.agent_id)).tools or list(TOOLS)
+        # An agent without a folder of its own gets all tools, because the user is asked before anything changes.
+        agent = core.load_agent(core.find("agents", self.agent_id))
+        tools = agent.tools if agent.folder else list(TOOLS)
         entry = core.answer(chat, self.agent_id, show, confirm, folder=folder, tools=tools)
         return "end_turn" if entry and "stopped" not in entry else "cancelled"
