@@ -1,6 +1,6 @@
 """Runs programs. In a Docker image they only reach the agent's folder. MCP servers also reach the network, and commands
 do if the user allows it."""
-import os, re, shlex, signal
+import os, re, shlex, signal, sys
 from collections import defaultdict
 from contextlib import suppress
 from pathlib import Path
@@ -15,6 +15,9 @@ OWN_IMAGE, RECIPE = "mooha-sandbox", Path(__file__).with_name("Dockerfile")  # b
 # The programs get their own group, so that everything they start can be stopped. On Windows, no extra window opens.
 APART = {"creationflags": 0x08000000} if os.name == "nt" else {"start_new_session": True}
 LIMITS = "docker run --rm --init --interactive --pull never --cap-drop ALL --security-opt no-new-privileges --pids-limit 512 --memory 4g -e HOME=/tmp -w /work"
+if sys.platform == "darwin":  # a program that is opened from Finder only looks in the system's own folders, and Docker, uvx and npx are not there
+    PLACES = ["/usr/local/bin", "/opt/homebrew/bin", *(str(Path.home() / name / "bin") for name in (".docker", ".orbstack", ".local"))]
+    os.environ["PATH"] = os.pathsep.join([os.environ.get("PATH", os.defpath), *PLACES])
 idle: dict[tuple, list] = defaultdict(list)  # shells in the sandbox that wait for the next command, because a container takes time to start
 
 class Program:
@@ -78,6 +81,8 @@ def run(command: str, folder: Path, image: str, bench) -> tuple[str, int | None]
     text, code = shell.output(bench, SECONDS, mark.encode())
     if code is not None and shell.process.poll() is None:
         shells.append(shell)
+    elif code and re.search(r"docker (api|daemon)|error during connect", text, re.IGNORECASE):  # Docker has different words and codes for it in each version
+        raise Problem("Docker is installed but not running. Start Docker, wait until it is ready and try again.")
     elif code == 125:  # the error comes from Docker, not from the command
         require("No such image" in text, f"Docker answered: {text[:300]}")
         fetch(image, bench)
